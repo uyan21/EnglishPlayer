@@ -23,8 +23,18 @@ public sealed class TranslationState
     public bool Complete => Chunks.Count > 0 && Chunks.All(c => c.Cues != null);
 }
 
-/// <summary>yt-dlp failures: the UI suggests updating yt-dlp.</summary>
-public sealed class YtDlpException(string msg) : Exception(msg);
+/// <summary>yt-dlp looks broken against the current YouTube (extractor/signature errors): the UI suggests updating yt-dlp.</summary>
+public sealed class YtDlpException(string msg, string detail = "") : Exception(msg) { public string Detail { get; } = detail; }
+
+/// <summary>YouTube is rate-limiting this IP (HTTP 429 / bot check). Retry later; updating yt-dlp won't help.</summary>
+public sealed class YtRateLimitException(string detail) : Exception("유튜브가 잠시 요청을 막았어요(429)") { public string Detail { get; } = detail; }
+
+/// <summary>The video's audio isn't English (e.g. a Japanese movie with burned-in subs): play it without subtitles.</summary>
+public sealed class NotEnglishException(string langName, string code) : Exception($"이 영상은 영어 음성이 아니에요 ({langName}). 영어 더빙 영상을 열어 주세요")
+{ public string Code { get; } = code; }
+
+/// <summary>Any other caption failure: short message for the status line, full text in Detail.</summary>
+public sealed class YtFetchException(string msg, string detail) : Exception(msg) { public string Detail { get; } = detail; }
 
 public static class YouTube
 {
@@ -82,8 +92,8 @@ public static class YouTube
 
     static async Task<Proc.Result> YtDlp(CancellationToken ct, params string[] args)
     {
-        var cmd = YtDlpCommand() ?? throw new YtDlpException("yt-dlp를 찾지 못했어요. 프로그램 폴더의 tools\\yt-dlp.exe가 있는지 확인해 주세요.");
-        var a = new List<string>(cmd.prefix) { "--no-warnings", "--no-playlist" };
+        var cmd = YtDlpCommand() ?? throw new YtDlpException("yt-dlp를 찾지 못했어요");
+        var a = new List<string>(cmd.prefix) { "--no-warnings", "--no-playlist", "--sleep-requests", "1" };
         if (Util.FindOnPath("node.exe") != null) { a.Add("--js-runtimes"); a.Add("node"); }
         a.AddRange(args);
         var r = await Proc.RunAsync(cmd.exe, a, timeout: TimeSpan.FromMinutes(5), ct: ct);
@@ -114,57 +124,112 @@ public static class YouTube
         catch { return false; }
     }
 
-    /// <summary>Fetch title + English captions (manual first, then auto). Falls back to whisper when none exist.</summary>
-    public static async Task<(VideoMeta meta, List<Fragment> frags)> GetCaptionsAsync(string id, Action<string> status, CancellationToken ct)
+    /// <summary>
+    /// Title + English captions, using only NATIVE English tracks:
+    ///  1) one yt-dlp extraction: info.json + manual English subtitles (creator-made, never translated);
+    ///  2) else, if the audio is English, the original-language auto captions (a track without "tlang" — never YouTube's
+    ///     auto-translated tracks, which are heavily rate-limited and wrong for non-English audio);
+    ///  3) else, English audio without captions → whisper; non-English audio → NotEnglishException.
+    /// cookiesFile = the user's YouTube session (optional).
+    /// </summary>
+    public static async Task<(VideoMeta meta, List<Fragment> frags)> GetCaptionsAsync(string id, Action<string> status, CancellationToken ct, string? cookiesFile = null)
     {
         var cached = LoadFragments(id);
         var cachedMeta = LoadMeta(id);
         if (cached is { Count: > 0 } && cachedMeta != null) return (cachedMeta, cached);
 
         var url = "https://www.youtube.com/watch?v=" + id;
-        status("영상 정보 확인 중…");
-        var r = await YtDlp(ct, "-J", "--skip-download", url);
-        if (r.Code != 0) throw new YtDlpException("영상 정보를 가져오지 못했어요: " + LastLine(r.Err));
-        var j = JsonNode.Parse(r.Out)!;
+        var dir = CacheDir(id);
+        // captions/metadata only: don't fail when the (signed-in) client exposes no downloadable formats
+        var auth = (cookiesFile != null ? new[] { "--cookies", cookiesFile } : Array.Empty<string>())
+            .Append("--ignore-no-formats-error").ToArray();
+        foreach (var old in Directory.EnumerateFiles(dir, "cap.*")) File.Delete(old);
+
+        status("영어 자막 받는 중…");
+        SimulateRateLimit();   // test hook, before any network request
+        bool testAuto = Environment.GetEnvironmentVariable("EP_TEST_AUTO_CAPTIONS") == "1";   // test hook: skip manual subs
+        var r = await YtDlp(ct, [.. auth, "--skip-download", "--write-info-json",
+            .. (testAuto ? Array.Empty<string>() : new[] { "--write-subs", "--sub-langs", "en,en-.*", "--sub-format", "json3" }),
+            "-o", Path.Combine(dir, "cap.%(ext)s"), url]);
+        var infoFile = Path.Combine(dir, "cap.info.json");
+        if (!File.Exists(infoFile)) throw Classify("영상 정보를 가져오지 못했어요", r.Err);
+        var j = JsonNode.Parse(File.ReadAllText(infoFile))!;
+        try { File.Delete(infoFile); } catch { }   // big (all formats); title/duration go to meta.json
         string title = j["title"]?.ToString() ?? id;
         double dur = j["duration"]?.GetValue<double>() ?? 0;
 
-        string? lang = null; bool auto = false;
-        bool testAuto = Environment.GetEnvironmentVariable("EP_TEST_AUTO_CAPTIONS") == "1";   // test hook
-        if (!testAuto && j["subtitles"] is JsonObject subs)
-            lang = subs.Select(p => p.Key).Where(k => k == "en" || k.StartsWith("en-")).OrderBy(k => k == "en" ? 0 : 1).FirstOrDefault();
-        if (lang == null && j["automatic_captions"] is JsonObject autos)
+        // 1) manual English subtitles
+        var file = Directory.EnumerateFiles(dir, "cap.*.json3").OrderBy(f => f.EndsWith(".en.json3") ? 0 : 1).FirstOrDefault();
+        if (file != null) return Finish(id, title, dur, "manual", ParseJson3(File.ReadAllText(file), false));
+        if (!testAuto && HasError(r.Err) && (j["subtitles"] as JsonObject)?.Any(p => p.Key == "en" || p.Key.StartsWith("en-")) == true)
+            throw Classify("자막 파일을 받지 못했어요", r.Err);
+
+        // 2) audio language
+        var autos = j["automatic_captions"] as JsonObject;
+        string? audio = j["language"]?.ToString();
+        audio ??= autos?.Select(p => p.Key).FirstOrDefault(k => k.EndsWith("-orig"))?[..^5];
+        if (audio != null && !audio.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+            throw new NotEnglishException(LanguageName(audio), audio);
+
+        // 3) native English auto captions (no tlang)
+        string? native = new[] { "en-orig", "en" }.Concat(autos?.Select(p => p.Key).Where(k => k.StartsWith("en-")) ?? [])
+            .Distinct().FirstOrDefault(k => autos != null && autos[k] is JsonArray fmts && fmts.Count > 0 &&
+                fmts.All(f => !(f?["url"]?.ToString() ?? "").Contains("tlang=")));
+        if (native != null)
         {
-            foreach (var k in new[] { "en-orig", "en" }) if (autos.ContainsKey(k)) { lang = k; break; }
-            auto = lang != null;
+            status("자동 생성 영어 자막 받는 중…");
+            r = await YtDlp(ct, [.. auth, "--skip-download", "--write-auto-subs", "--sub-langs", native,
+                "--sub-format", "json3", "-o", Path.Combine(dir, "cap.%(ext)s"), url]);
+            file = Directory.EnumerateFiles(dir, "cap.*.json3").FirstOrDefault();
+            if (file == null) throw Classify("자막 파일을 받지 못했어요", r.Err);
+            return Finish(id, title, dur, "auto", ParseJson3(File.ReadAllText(file), true));
         }
 
-        var dir = CacheDir(id);
-        List<Fragment> frags;
-        string source;
-        if (lang != null)
-        {
-            status(auto ? "자동 생성 영어 자막 받는 중…" : "영어 자막 받는 중…");
-            foreach (var old in Directory.EnumerateFiles(dir, "cap.*")) File.Delete(old);
-            r = await YtDlp(ct, "--skip-download", auto ? "--write-auto-subs" : "--write-subs", "--sub-langs", lang,
-                "--sub-format", "json3", "-o", Path.Combine(dir, "cap.%(ext)s"), url);
-            var file = Directory.EnumerateFiles(dir, "cap.*.json3").FirstOrDefault()
-                       ?? throw new YtDlpException("자막 파일을 받지 못했어요: " + LastLine(r.Err));
-            frags = ParseJson3(File.ReadAllText(file), auto);
-            source = auto ? "auto" : "manual";
-        }
-        else
-        {
-            if (!await WhisperAvailableAsync())
-                throw new Exception("이 영상엔 영어 자막이 없어요. 이 PC에선 자막 없는 영상 번역 불가 (영어 자막 있는 영상은 가능)");
-            frags = await WhisperAsync(id, url, dir, status, ct);
-            source = "whisper";
-        }
-        if (frags.Count == 0) throw new Exception("영어 대사를 찾지 못했어요.");
+        // 4) English audio, no captions → whisper
+        if (!await WhisperAvailableAsync())
+            throw new YtFetchException("이 영상엔 영어 자막이 없어요", "No native English captions; whisper (Python + faster-whisper) not available on this PC.");
+        return Finish(id, title, dur, "whisper", await WhisperAsync(id, url, dir, status, ct));
+    }
+
+    static string LanguageName(string code) => code.Split('-')[0].ToLowerInvariant() switch
+    {
+        "ja" => "일본어", "ko" => "한국어", "zh" => "중국어", "es" => "스페인어", "fr" => "프랑스어", "de" => "독일어",
+        "ru" => "러시아어", "pt" => "포르투갈어", "it" => "이탈리아어", "hi" => "힌디어", "th" => "태국어", "vi" => "베트남어",
+        "id" => "인도네시아어", "ar" => "아랍어", "tr" => "터키어",
+        _ => code,
+    };
+
+    static (VideoMeta, List<Fragment>) Finish(string id, string title, double dur, string source, List<Fragment> frags)
+    {
+        if (frags.Count == 0) throw new YtFetchException("영어 대사를 찾지 못했어요", "caption track was empty");
         var meta = new VideoMeta(id, title, dur, source);
-        Util.AtomicWrite(FragPath(id), JsonSerializer.Serialize(frags, Util.Json));
+        Util.AtomicWrite(FragPath(id), JsonSerializer.Serialize(frags, Util.Json));   // cache immediately
         Util.AtomicWrite(MetaPath(id), JsonSerializer.Serialize(meta, Util.Json));
         return (meta, frags);
+    }
+
+    static bool HasError(string err) => err.Contains("ERROR", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Map yt-dlp stderr to: rate limit (retry later) / extractor breakage (update yt-dlp) / other.</summary>
+    public static Exception Classify(string shortMsg, string err)
+    {
+        var detail = string.Join(" | ", err.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).TakeLast(3));
+        if (Regex.IsMatch(err, @"HTTP Error 429|Too Many Requests|rate.?limit|Sign in to confirm you.re not a bot|confirm you are not a bot", RegexOptions.IgnoreCase))
+            return new YtRateLimitException(detail);
+        if (Regex.IsMatch(err, @"Unsupported URL|Unable to extract|nsig|n-sig|signature|Unable to decode|Failed to parse JSON|player response|extractor", RegexOptions.IgnoreCase))
+            return new YtDlpException(shortMsg, detail);
+        return new YtFetchException(shortMsg, detail);
+    }
+
+    /// <summary>Test hook: EP_TEST_YT_429=N makes the first N caption fetches of this process fail with a 429.</summary>
+    static int _simulated;
+    static void SimulateRateLimit()
+    {
+        if (int.TryParse(Environment.GetEnvironmentVariable("EP_TEST_YT_429"), out var n) && _simulated < n)
+        {
+            _simulated++;
+            throw Classify("자막 파일을 받지 못했어요", "ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests (simulated)");
+        }
     }
 
     static string LastLine(string s) => s.Trim().Split('\n').LastOrDefault()?.Trim() ?? "";

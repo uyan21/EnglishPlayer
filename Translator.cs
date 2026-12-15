@@ -34,7 +34,7 @@ public sealed class ClaudeCliBackend(ModelOption model) : ILlmBackend
 
     public async Task<LlmReply> CompleteAsync(string system, string user, CancellationToken ct)
     {
-        var claude = FindClaude() ?? throw new Exception("Claude Code(claude)를 찾지 못했어요. 설치되어 있고 로그인되어 있는지 확인해 주세요.");
+        var claude = FindClaude() ?? throw new Exception("Claude Code(claude)를 찾지 못했어요");
         var args = new List<string>
         {
             "-p", "--output-format", "json",
@@ -85,8 +85,8 @@ public sealed class ClaudeApiBackend(ModelOption model, string apiKey) : ILlmBac
                 items = new
                 {
                     type = "object",
-                    properties = new { f = new { type = "integer" }, t = new { type = "integer" }, en = new { type = "string" }, ko = new { type = "string" } },
-                    required = new[] { "f", "t", "en", "ko" },
+                    properties = new { f = new { type = "integer" }, t = new { type = "integer" }, en = new { type = "string" }, ko = new { type = "string" }, noise = new { type = "boolean" } },
+                    required = new[] { "f", "t", "en", "ko", "noise" },
                     additionalProperties = false,
                 },
             },
@@ -120,8 +120,8 @@ public sealed class ClaudeApiBackend(ModelOption model, string apiKey) : ILlmBac
 
         BetaMessage msg;
         try { msg = await client.Beta.Messages.Create(p, ct); }
-        catch (Anthropic.Exceptions.AnthropicUnauthorizedException) { throw new Exception("API 키가 올바르지 않아요(401). 설정에서 키를 확인해 주세요."); }
-        catch (Anthropic.Exceptions.AnthropicRateLimitException) { throw new Exception("API 사용량 한도에 걸렸어요(429). 잠시 후 다시 시도해 주세요."); }
+        catch (Anthropic.Exceptions.AnthropicUnauthorizedException) { throw new Exception("API 키가 올바르지 않아요(401)"); }
+        catch (Anthropic.Exceptions.AnthropicRateLimitException) { throw new Exception("API 사용량 한도(429)"); }
         catch (Anthropic.Exceptions.AnthropicBadRequestException ex) { throw new Exception("API 요청 오류(400): " + ex.Message); }
 
         if (msg.StopReason == "refusal") throw new Exception("모델이 이 자막의 번역을 거절했어요.");

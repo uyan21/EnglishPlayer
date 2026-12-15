@@ -12,7 +12,7 @@
   </Window.Resources>
   <StackPanel Margin="22,14,22,18">
     <TextBlock Style="{StaticResource Head}" Margin="0,0,0,4" Text="번역 방식"/>
-    <RadioButton x:Name="RCli" GroupName="b" Content="Claude Code (구독 로그인) — 기본"/>
+    <RadioButton x:Name="RCli" GroupName="b" Content="Claude Code (구독)"/>
     <RadioButton x:Name="RApi" GroupName="b" Content="Claude API (API 키)"/>
 
     <TextBlock Style="{StaticResource Head}" Text="번역 모델"/>
@@ -27,26 +27,27 @@
       <TextBlock x:Name="LoginText" VerticalAlignment="Center" Text="—" TextWrapping="Wrap"/>
     </DockPanel>
 
-    <TextBlock Style="{StaticResource Head}" Text="유튜브 로그인 (YouTube Premium이면 광고 없이)"/>
+    <TextBlock Style="{StaticResource Head}" Text="유튜브 로그인"/>
     <DockPanel>
       <Button x:Name="BYtLogout" DockPanel.Dock="Right" Content="로그아웃" Click="YtLogout_Click" Margin="6,0,0,0" IsEnabled="False"/>
       <Button DockPanel.Dock="Right" Content="유튜브 로그인…" Click="YtLogin_Click" Margin="6,0,0,0"/>
       <TextBlock x:Name="YtLoginText" VerticalAlignment="Center" Text="—" TextWrapping="Wrap"/>
     </DockPanel>
 
-    <TextBlock Style="{StaticResource Head}" Text="API 키 (API 방식을 쓸 때만)"/>
+    <TextBlock Style="{StaticResource Head}" Text="API 키"/>
     <PasswordBox x:Name="KeyBox" FontSize="13" Padding="6,4"/>
-    <TextBlock x:Name="KeyHint" Style="{StaticResource Hint}" Margin="0,4,0,0"
-               Text="이 PC의 Windows 계정으로 암호화해 저장해요. 비워 두면 저장된 키를 그대로 둬요."/>
+    <TextBlock x:Name="KeyHint" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
     <CheckBox x:Name="ClearKey" Content="저장된 API 키 지우기" Margin="0,6,0,0"/>
 
     <TextBlock Style="{StaticResource Head}" Text="도구"/>
     <DockPanel>
       <Button DockPanel.Dock="Left" Content="yt-dlp 업데이트" Click="UpdateYtDlp_Click" Margin="0,0,8,0"/>
-      <TextBlock x:Name="YtText" Style="{StaticResource Hint}" VerticalAlignment="Center"
-                 Text="유튜브 자막을 못 가져올 때 눌러 보세요."/>
+      <TextBlock x:Name="YtText" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
     </DockPanel>
-    <CheckBox x:Name="UpdChk" Content="시작할 때 새 버전 확인 (하루 한 번)" Margin="0,10,0,0"/>
+    <DockPanel Margin="0,10,0,0">
+      <Button DockPanel.Dock="Right" x:Name="BCheckUpd" Content="업데이트 확인" Click="CheckUpdate_Click" Margin="6,0,0,0"/>
+      <CheckBox x:Name="UpdChk" Content="시작할 때 새 버전 확인" VerticalAlignment="Center"/>
+    </DockPanel>
 
     <TextBlock x:Name="VersionText" Style="{StaticResource Hint}" Margin="0,16,0,0"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">

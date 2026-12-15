@@ -15,7 +15,9 @@ public sealed class Cue : INotifyPropertyChanged
     public string Ko { get; init; } = "";
     /// <summary>English only for now: the Korean for this range is still being translated.</summary>
     public bool Pending { get; init; }
+    public bool Noise { get; init; }
     public double KoOpacity => Pending ? 0.45 : 0.85;
+    public double RowOpacity => Noise ? 0.4 : 1.0;
     public string StartText => Util.Fmt(S);
 
     private Visibility _koVis = Visibility.Visible;
@@ -31,7 +33,8 @@ public sealed class Cue : INotifyPropertyChanged
 public sealed record Fragment(double S, double E, string Text);
 
 /// <summary>Serializable cue for the cache file.</summary>
-public sealed record CueRec(double s, double e, string en, string ko);
+/// <summary>noise = music / singing / unrecognizable speech in auto captions: shown as a dimmed ♪, skipped by ←/→.</summary>
+public sealed record CueRec(double s, double e, string en, string ko, bool noise = false);
 
 public static class Strings
 {

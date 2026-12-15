@@ -15,9 +15,9 @@ public sealed class AppSettings
 {
     public static readonly ModelOption[] Models =
     [
-        new("haiku", "haiku", "claude-haiku-5-5", "Haiku 5.5 (빠름·사용량 적음)", "Haiku 5.5"),
-        new("sonnet", "sonnet", "claude-sonnet-5-5", "Sonnet 5.5 (기본·균형)", "Sonnet 5.5"),
-        new("opus", "opus", "claude-opus-5-5", "Opus 5.5 (최고 품질·사용량 많음)", "Opus 5.5"),
+        new("haiku", "haiku", "claude-haiku-5-5", "Haiku 5.5", "Haiku 5.5"),
+        new("sonnet", "sonnet", "claude-sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5"),
+        new("opus", "opus", "claude-opus-5-5", "Opus 5.5", "Opus 5.5"),
         new("fable", "claude-fable-5-2", "claude-fable-5-2", "Fable 5.2", "Fable 5.2"),
     ];
 

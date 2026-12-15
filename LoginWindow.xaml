@@ -5,8 +5,6 @@
         Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico">
   <StackPanel Margin="24,20,24,20">
     <TextBlock Text="Claude 로그인이 필요해요" Foreground="{StaticResource Text}" FontSize="18" FontWeight="Bold"/>
-    <TextBlock Foreground="{StaticResource Dim}" FontSize="14" TextWrapping="Wrap" Margin="0,10,0,0"
-               Text="번역은 이 PC의 Claude Code(구독 로그인)로 해요. [로그인]을 누르면 창이 하나 뜨고 브라우저가 열려요. 로그인을 마친 뒤 그 창을 닫고 [완료]를 눌러 주세요."/>
     <TextBlock x:Name="Msg" Foreground="{StaticResource Ko}" FontSize="13" TextWrapping="Wrap" Margin="0,10,0,0"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
       <Button Content="로그인" Click="Login_Click" Padding="18,7" Margin="0,0,6,0"/>

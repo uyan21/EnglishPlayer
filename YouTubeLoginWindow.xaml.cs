@@ -24,7 +24,7 @@ public partial class YouTubeLoginWindow : Window
                 Web.CoreWebView2.NavigationCompleted += OnNavigated;
                 Web.CoreWebView2.Navigate(YouTubeAuth.LoginUrl);
             }
-            catch (Exception ex) { Info.Text = "로그인 창을 열지 못했어요: " + ex.Message; }
+            catch (Exception ex) { Info.Text = "로그인 창을 열지 못했어요: " + ex.Message; InfoBar.Visibility = Visibility.Visible; }
         };
     }
 
@@ -54,8 +54,8 @@ public partial class YouTubeLoginWindow : Window
                 return;
             }
             Blocked = true;
-            Info.Text = "구글이 이 프로그램 안에서의 로그인을 막았어요(\"안전하지 않은 브라우저\"). 이 경우 프로그램 안 재생은 광고가 나올 수 있어요. " +
-                        "대신 이미 Premium으로 로그인된 기본 브라우저(크롬·엣지)에서 영상을 열 수 있어요.";
+            Info.Text = "구글이 앱 안 로그인을 막았어요";
+            InfoBar.Visibility = Visibility.Visible;
             BBrowser.Visibility = Visibility.Visible;
         }
     }

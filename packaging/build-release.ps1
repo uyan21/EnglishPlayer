@@ -4,7 +4,8 @@
 param(
     [string]$FfmpegDir = "",
     [string]$YtDlp = "",
-    [string]$OutRoot = ""
+    [string]$OutRoot = "",
+    [string]$Version = ""   # optional override of the csproj <Version> (used for local update tests)
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -19,7 +20,7 @@ New-Item -ItemType Directory -Force $dist, (Join-Path $dist 'tools'), (Join-Path
 # 1) self-contained single-file exe
 dotnet publish (Join-Path $root 'EnglishPlayer.csproj') -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
-    -p:DebugType=None -o (Join-Path $OutRoot '_publish') --nologo
+    -p:DebugType=None -o (Join-Path $OutRoot '_publish') --nologo @(if ($Version) { "-p:Version=$Version" })
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 Copy-Item (Join-Path $OutRoot '_publish\EnglishPlayer.exe') $dist
 

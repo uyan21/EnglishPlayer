@@ -43,10 +43,38 @@ jobs:
           } else { @("v$ver") }
           $notes | Set-Content release-notes.md -Encoding utf8
 
-      - name: Create GitHub release
+      - name: Install vpk
+        shell: pwsh
+        run: dotnet tool install -g vpk --version 1.2.161
+
+      - name: Previous release feed (for delta updates)
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ github.ref_name }}" release/EnglishPlayer-portable.zip `
-            --title "영어 듣기 플레이어 ${{ github.ref_name }}" --notes-file release-notes.md
+          New-Item -ItemType Directory -Force release/installer | Out-Null
+          vpk download github --repoUrl "https://github.com/${{ github.repository }}" --token $env:GH_TOKEN -o release/installer
+          if ($LASTEXITCODE -ne 0) { Write-Host "No previous Velopack release - full package only" }
+          exit 0
+
+      - name: Build installer + update feed
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          ./packaging/pack-installer.ps1 -Version $ver -ReleaseNotes release-notes.md -KeepSetupName
+
+      - name: Publish release (installer, feed, portable zip)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $repo = "${{ github.repository }}"
+          vpk upload github -o release/installer --repoUrl "https://github.com/$repo" --token $env:GH_TOKEN `
+            --publish --tag $tag --releaseName "EnglishPlayer $tag"
+          if ($LASTEXITCODE -ne 0) { throw "vpk upload failed" }
+          gh release upload $tag release/EnglishPlayer-portable.zip --repo $repo
+          gh release edit $tag --repo $repo --title "영어 듣기 플레이어 $tag" --notes-file release-notes.md
+          $id = gh api "repos/$repo/releases/tags/$tag" --jq '.assets[] | select(.name | endswith("-Setup.exe")) | .id'
+          if ($id) { gh api -X PATCH "repos/$repo/releases/assets/$id" -f name=EnglishPlayer-Setup.exe | Out-Null }
+          gh release view $tag --repo $repo --json assets --jq '.assets[] | "\(.name) \(.size)"'

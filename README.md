@@ -36,8 +36,15 @@
 
 ## 설치
 
-[Releases](https://github.com/uyan21/EnglishPlayer/releases)에서 `EnglishPlayer-portable.zip`을 받아 압축을 풀고 `EnglishPlayer.exe`를 실행하세요.
-.NET을 따로 설치할 필요는 없어요. `data` 폴더에 설정·기록·번역이 저장되니, 폴더째 옮기면 기록도 같이 옮겨져요.
+**설치 파일 (권장)** — [Releases](https://github.com/uyan21/EnglishPlayer/releases/latest)에서 `EnglishPlayer-Setup.exe`를 받아 실행하세요.
+
+- 관리자 권한 없이 사용자 폴더에 설치되고, 바탕화면·시작 메뉴에 "영어 듣기 플레이어" 바로가기가 생겨요.
+- 새 버전이 나오면 프로그램 위쪽에 알림이 뜨고, [업데이트]를 누르면 받아서 다시 시작해요.
+- 서명되지 않은 개인 프로그램이라 처음 실행할 때 Windows가 "PC 보호" 창을 띄울 수 있어요. **추가 정보 → 실행**을 누르면 돼요.
+- 제거는 Windows 설정 → 앱에서 해요. 설정·시청 기록·번역 자막(`%APPDATA%\EnglishPlayer`, `%LOCALAPPDATA%\EnglishPlayer`)은 지워지지 않아요.
+
+**포터블 zip** — 설치 없이 쓰려면 `EnglishPlayer-portable.zip`을 받아 압축을 풀고 `EnglishPlayer.exe`를 실행하세요.
+`data` 폴더에 설정·기록·번역이 저장되니, 폴더째 옮기면 기록도 같이 옮겨져요. 자동 업데이트 대신 새 버전 알림만 떠요.
 
 ## 직접 빌드
 
@@ -45,6 +52,8 @@
 dotnet build -c Release
 # 포터블 zip 만들기 (ffmpeg, yt-dlp 자동 다운로드)
 powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
+# 설치 파일 + 업데이트 피드 만들기 (Velopack: dotnet tool install -g vpk)
+powershell -ExecutionPolicy Bypass -File packaging\pack-installer.ps1 -Version X.Y.Z
 ```
 
 ## 새 버전 내기
@@ -55,8 +64,8 @@ powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
    git tag vX.Y.Z
    git push --tags
    ```
-3. GitHub Actions(`.github/workflows/release.yml`)가 포터블 zip을 만들어 Release에 올려요.
-   프로그램은 하루 한 번 새 버전을 확인해서 알려 줘요 (설정에서 끌 수 있어요).
+3. GitHub Actions(`.github/workflows/release.yml`)가 설치 파일(`EnglishPlayer-Setup.exe`), Velopack 업데이트 피드(`releases.win.json`, `*.nupkg`), 포터블 zip을 만들어 Release에 올려요.
+   설치 버전은 하루 한 번 새 버전을 확인해서 [업데이트] 한 번으로 바꿔 줘요 (설정에서 끌 수 있어요).
 
 ## 함께 들어 있는 도구
 

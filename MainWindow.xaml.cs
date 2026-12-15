@@ -57,7 +57,7 @@ public partial class MainWindow : Window
         _yt.OnEnded += () => { SaveHistory(); };
         _yt.OnError += code => SetStatus(code switch
         {
-            101 or 150 or 152 => "이 영상은 올린 사람이 다른 곳에서 재생하는 걸 막아 두었어요(퍼가기 금지). 자막은 그대로 만들어 두지만 여기선 재생할 수 없어요.",
+            101 or 150 or 152 => "퍼가기가 금지된 영상이라 여기선 재생할 수 없어요",
             100 => "영상을 찾을 수 없어요(삭제되었거나 비공개).",
             5 => "유튜브 플레이어 오류(HTML5).",
             _ => $"유튜브 플레이어 오류 {code}",
@@ -78,7 +78,7 @@ public partial class MainWindow : Window
                 else if (YouTube.ParseId(args[1]) != null) _ = OpenYouTubeAsync(args[1]);
             }
             _timer.Start();
-            _ = CheckForUpdateAsync();
+            _ = CheckForUpdateAsync(force: Environment.GetEnvironmentVariable("EP_UPDATE_URL") != null);   // test feed → check now
         };
         Title = BaseTitle;
         ShowYtLogin(_settings.YouTubeSignedIn);
@@ -87,17 +87,54 @@ public partial class MainWindow : Window
 
     static string BaseTitle => $"영어 듣기 플레이어 v{UpdateCheck.CurrentVersion}";
 
-    async Task CheckForUpdateAsync()
+    UpdateCheck.Release? _update;
+
+    async Task CheckForUpdateAsync(bool force = false)
     {
-        var rel = await UpdateCheck.CheckAsync(_settings);
+        var rel = await UpdateCheck.CheckAsync(_settings, force);
         if (rel == null) return;
-        NoticeText.Text = $"새 버전 v{rel.Version}이 나왔어요 — 클릭하면 다운로드 페이지가 열려요";
-        NoticeText.Cursor = Cursors.Hand;
-        NoticeText.MouseLeftButtonUp += (_, _) => Process.Start(new ProcessStartInfo(rel.Url) { UseShellExecute = true });
-        NoticeBar.Visibility = Visibility.Visible;
+        ShowUpdate(rel);
     }
 
-    void SetStatus(string s) => Dispatcher.Invoke(() => StatusText.Text = s);
+    public void ShowUpdate(UpdateCheck.Release rel)
+    {
+        _update = rel;
+        bool auto = rel.Info != null;
+        UpdateText.Text = auto ? $"새 버전 v{rel.Version} — [업데이트]를 누르면 받아서 다시 시작해요"
+                               : $"새 버전 v{rel.Version}이 나왔어요 — [다운로드 페이지]에서 받아 주세요";
+        BUpdate.Content = auto ? "업데이트" : "다운로드 페이지";
+        BUpdate.IsEnabled = true;
+        UpdateBar.Visibility = Visibility.Visible;
+    }
+
+    async void Update_Click(object s, RoutedEventArgs e)
+    {
+        if (_update == null) return;
+        if (_update.Info == null)
+        {
+            Process.Start(new ProcessStartInfo(_update.Url) { UseShellExecute = true });
+            return;
+        }
+        BUpdate.IsEnabled = false;
+        SaveHistory();
+        try
+        {
+            await UpdateCheck.DownloadAndRestartAsync(_update, p => Dispatcher.Invoke(() => UpdateText.Text = $"새 버전 v{_update.Version} 받는 중… {p}%"));
+        }
+        catch (Exception ex)
+        {
+            UpdateText.Text = "업데이트 실패: " + ex.Message;
+            BUpdate.IsEnabled = true;
+        }
+    }
+
+    void UpdateClose_Click(object s, RoutedEventArgs e) => UpdateBar.Visibility = Visibility.Collapsed;
+
+    void SetStatus(string s, string? detail = null) => Dispatcher.Invoke(() =>
+    {
+        StatusText.Text = s;
+        StatusText.ToolTip = string.IsNullOrWhiteSpace(detail) ? null : detail;
+    });
     static void Log(string s)
     {
         try { File.AppendAllText(Path.Combine(Util.LocalData, "translate.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {s}\n"); } catch { }
@@ -114,6 +151,7 @@ public partial class MainWindow : Window
         _cur = _target = -1;
         _resumeAt = -1;
         NoticeBar.Visibility = Visibility.Collapsed;
+        BRetry.Visibility = Visibility.Collapsed;
         BRetranslate.IsEnabled = false;
         _ytId = null; _meta = null; _frags = null; _state = null;
         if (_slow) { _slow = false; SetOn(BSlow, false); }
@@ -158,7 +196,7 @@ public partial class MainWindow : Window
             Ko = ko.Count > i ? ko[i].text : "",
         }).ToList());
         ListHeader.Text = _cues.Count > 0
-            ? $"대사 {_cues.Count}개 · 클릭하면 그 문장으로 이동"
+            ? $"대사 {_cues.Count}개"
             : "자막 파일(.en.srt / .ko.srt)을 찾지 못했어요";
         Title = $"{BaseTitle} — {Path.GetFileName(path)}";
         StatusText.Text = "";
@@ -205,7 +243,7 @@ public partial class MainWindow : Window
     async Task OpenYouTubeAsync(string input)
     {
         var id = YouTube.ParseId(input);
-        if (id == null) { SetStatus("유튜브 링크를 알아보지 못했어요. 주소를 다시 확인해 주세요."); return; }
+        if (id == null) { SetStatus("유튜브 링크를 알아보지 못했어요"); return; }
 
         if (!await EnsureWebView2Async()) return;
         BeginItem();
@@ -230,7 +268,7 @@ public partial class MainWindow : Window
         var cts = _jobCts = new CancellationTokenSource();
         try
         {
-            var (meta, frags) = await YouTube.GetCaptionsAsync(id, SetStatus, cts.Token);
+            var (meta, frags) = await FetchCaptionsWithRetryAsync(id, cts.Token);
             if (cts.IsCancellationRequested) return;
             _meta = meta; _frags = frags;
             _hist.Title = meta.Title;
@@ -251,17 +289,83 @@ public partial class MainWindow : Window
             else await RunTranslationAsync(cts.Token);
         }
         catch (OperationCanceledException) { }
+        catch (NotEnglishException ex)
+        {
+            Log($"captions: audio language {ex.Code}, no native English track → play without subtitles");
+            SetStatus(ex.Message);
+            ListHeader.Text = "영어 자막 없음";
+            if (_autoHold && _media == _yt && _yt.Ready) Play(); else _autoHold = false;
+        }
+        catch (YtRateLimitException ex)
+        {
+            Log("captions 429 (gave up): " + ex.Detail);
+            SetStatus(ex.Message, ex.Detail);
+            ListHeader.Text = "자막을 가져오지 못했어요";
+            ShowRetry(input);
+        }
         catch (YtDlpException ex)
         {
-            SetStatus(ex.Message + "  →  [설정]에서 yt-dlp 업데이트를 해 보세요.");
+            Log("captions yt-dlp error: " + ex.Detail);
+            SetStatus(ex.Message, ex.Detail);
             ListHeader.Text = "자막을 가져오지 못했어요";
+            ShowRetry(input);
             OfferYtDlpUpdate(ex.Message);
+        }
+        catch (YtFetchException ex)
+        {
+            Log("captions error: " + ex.Detail);
+            SetStatus(ex.Message, ex.Detail);
+            ListHeader.Text = "자막을 가져오지 못했어요";
+            ShowRetry(input);
         }
         catch (Exception ex)
         {
-            SetStatus(ex.Message);
+            Log("captions error: " + ex);
+            SetStatus(OneLine(ex.Message), ex.Message);
             ListHeader.Text = "자막을 가져오지 못했어요";
+            ShowRetry(input);
         }
+    }
+
+    /// <summary>Captions with the user's YouTube session (if signed in) and backoff on 429: 30s, 2m, 5m, then give up.</summary>
+    async Task<(VideoMeta, List<Fragment>)> FetchCaptionsWithRetryAsync(string id, CancellationToken ct)
+    {
+        int[] waits = [30, 120, 300];
+        for (int attempt = 0; ; attempt++)
+        {
+            string? cookies = null;
+            try { if (Web.CoreWebView2 != null) cookies = await YouTubeAuth.ExportCookiesAsync(Web.CoreWebView2); }
+            catch (Exception ex) { Log("cookie export failed: " + ex.GetType().Name); }
+            try
+            {
+                Log($"captions fetch {id} attempt {attempt + 1} cookies={(cookies != null ? "yes" : "no")}");
+                return await YouTube.GetCaptionsAsync(id, s => SetStatus(s), ct, cookies);
+            }
+            catch (YtRateLimitException ex) when (attempt < waits.Length)
+            {
+                Log($"captions 429 (attempt {attempt + 1}, cookies={(cookies != null ? "yes" : "no")}): {ex.Detail}");
+                for (int left = waits[attempt]; left > 0; left--)
+                {
+                    SetStatus($"유튜브가 잠시 요청을 막았어요(429). {Util.Fmt(left)} 후 자동으로 다시 시도해요", ex.Detail);
+                    await Task.Delay(1000, ct);
+                }
+            }
+            finally { YouTubeAuth.DeleteCookieFile(); }
+        }
+    }
+
+    string? _retryInput;
+    void ShowRetry(string input) { _retryInput = input; BRetry.Visibility = Visibility.Visible; }
+    async void Retry_Click(object s, RoutedEventArgs e)
+    {
+        BRetry.Visibility = Visibility.Collapsed;
+        if (_retryInput != null) await OpenYouTubeAsync(_retryInput);
+    }
+
+    static string OneLine(string s)
+    {
+        var l = s.Replace("\r", "").Split('\n').FirstOrDefault(x => x.Trim().Length > 0)?.Trim() ?? "";
+        return l.Length > 90 ? l[..90] + "…" : l;
     }
 
     void OnYouTubeReady()
@@ -321,7 +425,7 @@ public partial class MainWindow : Window
         catch (Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException)
         {
             var r = MessageBox.Show(this,
-                "유튜브를 재생하려면 Microsoft Edge WebView2 런타임이 필요해요.\n(Windows 10/11 대부분엔 이미 깔려 있어요)\n\n설치 페이지를 열까요?",
+                "유튜브 재생에 WebView2 런타임이 필요해요. 설치 페이지를 열까요?",
                 "WebView2 필요", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (r == MessageBoxResult.Yes)
                 Process.Start(new ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
@@ -346,7 +450,7 @@ public partial class MainWindow : Window
         if (_settings.Backend == "api")
         {
             var key = AppSettings.LoadApiKey();
-            if (key == null) { problem = "API 키가 없어요. [설정]에서 키를 넣거나 'Claude Code(구독)'를 선택해 주세요."; return null; }
+            if (key == null) { problem = "API 키가 없어요"; return null; }
             return new ClaudeApiBackend(model, key);
         }
         return new ClaudeCliBackend(model);
@@ -359,9 +463,9 @@ public partial class MainWindow : Window
         if (st == ClaudeAuth.State.LoggedIn) return true;
         if (st == ClaudeAuth.State.NotInstalled)
         {
-            SetStatus("Claude Code가 설치되어 있지 않아 번역할 수 없어요. 영어 자막만 표시해요.");
+            SetStatus("Claude Code가 없어 영어 자막만 표시해요");
             MessageBox.Show(this,
-                "번역에 쓰는 Claude Code가 이 PC에 없어요.\n\n설치 방법: PowerShell에서\n  irm https://claude.ai/install.ps1 | iex\n를 실행한 뒤 이 프로그램을 다시 열어 주세요.\n\n(또는 [설정]에서 API 키 방식으로 바꿀 수 있어요)",
+                "Claude Code가 없어요.\n설치: PowerShell에서  irm https://claude.ai/install.ps1 | iex",
                 "Claude Code 필요", MessageBoxButton.OK, MessageBoxImage.Information);
             return false;
         }
@@ -375,7 +479,7 @@ public partial class MainWindow : Window
         var id = _ytId; var st = _state; var frags = _frags; var title = _meta?.Title ?? "";
         try
         {
-            if (!await EnsureClaudeLoginAsync(ct)) { SetStatus("로그인하지 않아 번역을 멈췄어요. 영어 자막만 표시해요."); return; }
+            if (!await EnsureClaudeLoginAsync(ct)) { SetStatus("로그인하지 않아 번역을 멈췄어요"); return; }
             bool firstReported = st.Chunks.Any(c => c.Cues != null);
             while (!ct.IsCancellationRequested)
             {
@@ -439,7 +543,7 @@ public partial class MainWindow : Window
         var list = new List<Cue>();
         foreach (var c in _state.Chunks)
         {
-            if (c.Cues != null) list.AddRange(c.Cues.Select(r => new Cue { S = r.s, E = r.e, En = r.en, Ko = r.ko }));
+            if (c.Cues != null) list.AddRange(c.Cues.Select(r => new Cue { S = r.s, E = r.e, En = r.en, Ko = r.ko, Noise = r.noise }));
             else for (int i = c.A; i < c.B; i++) list.Add(new Cue { S = _frags[i].S, E = _frags[i].E, En = _frags[i].Text, Ko = Strings.Translating, Pending = true });
         }
         double targetS = _target >= 0 && _target < _cues.Count ? _cues[_target].S : -1;
@@ -569,8 +673,10 @@ public partial class MainWindow : Window
         }
         int i = IdxAt(t);
         bool pending = i >= 0 && _cues[i].Pending;
-        SubEn.Text = i >= 0 && _showEn ? _cues[i].En : "";
-        SubKo.Text = i >= 0 && _showKo ? _cues[i].Ko : "";
+        bool noise = i >= 0 && _cues[i].Noise;
+        SubEn.Text = i >= 0 && (_showEn || noise) ? (noise ? "♪" : _cues[i].En) : "";
+        SubKo.Text = i >= 0 && _showKo && !noise ? _cues[i].Ko : "";
+        SubPanel.Opacity = noise ? 0.5 : 1.0;
         SubKo.Foreground = pending ? DimBrush : KoBrush;
         SubKo.FontSize = pending ? 18 : 26;
         SetCur(i >= 0 ? i : LastBefore(t));
@@ -597,8 +703,16 @@ public partial class MainWindow : Window
     }
 
     int Ref() => LastBefore(Now);
-    void Prev() { int c = Ref(); Go(IdxAt(Now) >= 0 || _target == c ? c - 1 : c); }
-    void Next() => Go(Ref() + 1);
+    void Prev() { int c = Ref(); Go(SkipNoise(IdxAt(Now) >= 0 || _target == c ? c - 1 : c, -1)); }
+    void Next() => Go(SkipNoise(Ref() + 1, +1));
+
+    /// <summary>←/→ jump over ♪ (music/noise) cues.</summary>
+    int SkipNoise(int k, int dir)
+    {
+        int start = k;
+        while (k >= 0 && k < _cues.Count && _cues[k].Noise) k += dir;
+        return k >= 0 && k < _cues.Count ? k : start;
+    }
     void Rep() => Go(Math.Max(0, Ref()));
     void TogglePlay() { if (Playing) Pause(); else Play(); }
     void FromStart() { NoticeBar.Visibility = Visibility.Collapsed; _resumeAt = -1; _target = -1; _media?.Seek(0); Play(); }
@@ -689,7 +803,7 @@ public partial class MainWindow : Window
             SetStatus("유튜브 로그인됨");
             if (_media == _yt && _ytId != null) { var at = Now; _autoHold = false; await _yt.LoadAsync(_ytId, at); }   // reload signed in
         }
-        else if (w.Blocked) SetStatus("구글이 프로그램 안 로그인을 막았어요 — 기본 브라우저에서 보거나, 광고가 있는 채로 여기서 보세요.");
+        else if (w.Blocked) SetStatus("구글이 앱 안 로그인을 막았어요");
     }
 
     void Settings_Click(object s, RoutedEventArgs e)    {
@@ -707,13 +821,13 @@ public partial class MainWindow : Window
         {
             _settings.Model = m.Key;
             _settings.Save();
-            SetStatus($"번역 모델: {m.Short} — 이후 번역부터 적용돼요. 지금 영상을 이 모델로 바꾸려면 [다시 번역].");
+            SetStatus($"번역 모델: {m.Short}");
         }
     }
     void Retranslate_Click(object s, RoutedEventArgs e)
     {
         if (_ytId == null || _frags == null || _state == null) return;
-        if (MessageBox.Show(this, $"이 영상을 {_settings.ModelOption.Short}({_settings.BackendLabel})로 다시 번역할까요?\n(영어 자막은 그대로 쓰고, 한글 번역만 새로 만들어요)",
+        if (MessageBox.Show(this, $"{_settings.ModelOption.Short}({_settings.BackendLabel})로 다시 번역할까요?",
                 "다시 번역", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         CancelJob();
         foreach (var c in _state.Chunks) { c.Cues = null; c.Model = null; }
@@ -728,10 +842,10 @@ public partial class MainWindow : Window
 
     async void OfferYtDlpUpdate(string why)
     {
-        if (MessageBox.Show(this, why + "\n\n유튜브가 바뀌어서 yt-dlp가 낡았을 수 있어요. 지금 yt-dlp를 업데이트할까요?",
+        if (MessageBox.Show(this, why + "\n\nyt-dlp를 업데이트할까요?",
                 "yt-dlp 업데이트", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         SetStatus("yt-dlp 업데이트 중…");
-        try { SetStatus("yt-dlp: " + await YouTube.UpdateYtDlpAsync() + "  — 다시 [유튜브 열기]를 눌러 주세요."); }
+        try { SetStatus("yt-dlp: " + await YouTube.UpdateYtDlpAsync() + ""); }
         catch (Exception ex) { SetStatus("yt-dlp 업데이트 실패: " + ex.Message); }
     }
 

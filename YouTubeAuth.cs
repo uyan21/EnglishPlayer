@@ -1,4 +1,8 @@
 using System.Diagnostics;
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using Microsoft.Web.WebView2.Core;
@@ -30,6 +34,53 @@ public static class YouTubeAuth
     {
         var list = await core.CookieManager.GetCookiesAsync("https://www.youtube.com");
         return list.Any(c => SignedInCookies.Contains(c.Name));
+    }
+
+    static bool IsYouTubeOrGoogle(string domain)
+    {
+        var d = domain.TrimStart('.');
+        return d.EndsWith("youtube.com") || d.EndsWith("google.com") || d.EndsWith("youtube-nocookie.com");
+    }
+
+    public static string CookieFile => Path.Combine(Util.LocalData, "yt-cookies.txt");
+
+    /// <summary>
+    /// Write the signed-in YouTube/Google session as a Netscape cookies.txt for yt-dlp (fewer 429s, age-gated videos).
+    /// Returns null when not signed in. The file is readable only by the current Windows user, values are never
+    /// logged, and callers delete it right after the fetch (DeleteCookieFile).
+    /// </summary>
+    public static async Task<string?> ExportCookiesAsync(CoreWebView2 core)
+    {
+        if (!await IsSignedInAsync(core)) return null;
+        var all = await core.CookieManager.GetCookiesAsync(null);
+        var sb = new StringBuilder("# Netscape HTTP Cookie File\n");
+        int n = 0;
+        foreach (var c in all)
+        {
+            if (!IsYouTubeOrGoogle(c.Domain)) continue;
+            var sub = c.Domain.StartsWith('.') ? "TRUE" : "FALSE";
+            long exp = c.IsSession ? 0 : new DateTimeOffset(c.Expires.ToUniversalTime()).ToUnixTimeSeconds();
+            sb.Append(c.IsHttpOnly ? "#HttpOnly_" : "").Append(c.Domain).Append('\t').Append(sub).Append('\t')
+              .Append(string.IsNullOrEmpty(c.Path) ? "/" : c.Path).Append('\t').Append(c.IsSecure ? "TRUE" : "FALSE").Append('\t')
+              .Append(exp).Append('\t').Append(c.Name).Append('\t').Append(c.Value).Append('\n');
+            n++;
+        }
+        if (n == 0) return null;
+        DeleteCookieFile();
+        var sec = new FileSecurity();
+        sec.SetAccessRuleProtection(true, false);   // no inherited ACEs: only this user
+        sec.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        using (var fs = new FileInfo(CookieFile).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, sec))
+        {
+            var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+            fs.Write(bytes, 0, bytes.Length);
+        }
+        return CookieFile;
+    }
+
+    public static void DeleteCookieFile()
+    {
+        try { if (File.Exists(CookieFile)) File.Delete(CookieFile); } catch { }
     }
 
     /// <summary>Delete youtube.com / google.* cookies (sign out of YouTube in this app only).</summary>

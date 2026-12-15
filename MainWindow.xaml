@@ -15,19 +15,16 @@
       <!-- YouTube URL + model -->
       <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" LastChildFill="True">
         <Button DockPanel.Dock="Right" x:Name="BSettings" Click="Settings_Click" Content="설정" Margin="6,0,0,0"/>
-        <Button DockPanel.Dock="Right" x:Name="BYtLogin" Click="YtLogin_Click" Content="유튜브 로그인" Margin="6,0,0,0"
-                ToolTip="YouTube Premium 계정으로 로그인하면 광고 없이 재생돼요"/>
-        <Button DockPanel.Dock="Right" x:Name="BRetranslate" Click="Retranslate_Click" Content="다시 번역" Margin="6,0,0,0" IsEnabled="False"
-                ToolTip="지금 영상의 영어 자막을 선택한 모델로 다시 번역해요"/>
+        <Button DockPanel.Dock="Right" x:Name="BYtLogin" Click="YtLogin_Click" Content="유튜브 로그인" Margin="6,0,0,0"/>
+        <Button DockPanel.Dock="Right" x:Name="BRetranslate" Click="Retranslate_Click" Content="다시 번역" Margin="6,0,0,0" IsEnabled="False"/>
         <ComboBox DockPanel.Dock="Right" x:Name="ModelBox" Width="230" Margin="6,0,0,0" Focusable="False"
-                  VerticalContentAlignment="Center" FontSize="13" SelectionChanged="ModelBox_SelectionChanged"
-                  ToolTip="번역에 쓸 Claude 모델"/>
+                  VerticalContentAlignment="Center" FontSize="13" SelectionChanged="ModelBox_SelectionChanged"/>
         <Button DockPanel.Dock="Right" x:Name="BYouTube" Click="YouTube_Click" Content="유튜브 열기" Margin="6,0,0,0"/>
         <Grid>
           <TextBox x:Name="UrlBox" FontSize="14" Padding="8,6" VerticalContentAlignment="Center"
                    Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}"
                    CaretBrush="{StaticResource Text}" KeyDown="UrlBox_KeyDown"/>
-          <TextBlock Text="유튜브 링크를 붙여 넣으세요 (Enter)" Foreground="{StaticResource Dim}" FontSize="13"
+          <TextBlock Text="유튜브 링크" Foreground="{StaticResource Dim}" FontSize="13"
                      Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
             <TextBlock.Style>
               <Style TargetType="TextBlock">
@@ -44,8 +41,19 @@
       </DockPanel>
 
       <!-- status + resume notice -->
-      <TextBlock DockPanel.Dock="Top" x:Name="StatusText" Foreground="{StaticResource Dim}" FontSize="13" Margin="2,0,0,6"
+      <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
+        <Button x:Name="BRetry" DockPanel.Dock="Right" Content="다시 시도" Click="Retry_Click" Visibility="Collapsed" Padding="10,2" Margin="6,0,0,0"/>
+        <TextBlock VerticalAlignment="Center" x:Name="StatusText" Foreground="{StaticResource Dim}" FontSize="13"
                  TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
+      <Border DockPanel.Dock="Top" x:Name="UpdateBar" Visibility="Collapsed" Background="#1F3A2A" CornerRadius="5"
+              Padding="12,6" Margin="0,0,0,8">
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Content="✕" Click="UpdateClose_Click" Margin="6,0,0,0" Padding="8,3"/>
+          <Button DockPanel.Dock="Right" x:Name="BUpdate" Content="업데이트" Click="Update_Click" Margin="6,0,0,0" Padding="10,3"/>
+          <TextBlock x:Name="UpdateText" Foreground="{StaticResource Text}" FontSize="14" VerticalAlignment="Center"/>
+        </DockPanel>
+      </Border>
       <Border DockPanel.Dock="Top" x:Name="NoticeBar" Visibility="Collapsed" Background="#22313F" CornerRadius="5"
               Padding="12,6" Margin="0,0,0,8">
         <DockPanel>
@@ -78,8 +86,6 @@
           <Button x:Name="BHistory" Click="History_Click" Content="기록  H"/>
           <Button x:Name="BOpen" Click="Open_Click" Content="파일 열기…  O"/>
         </WrapPanel>
-        <TextBlock Foreground="{StaticResource Dim}" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0"
-                   Text="오른쪽 목록에서 문장을 누르면 그 문장부터 재생돼요. 영상 파일을 끌어다 놓거나 유튜브 링크를 붙여 넣어도 돼요."/>
       </StackPanel>
 
       <!-- video + subtitles -->
@@ -94,8 +100,7 @@
                         MediaOpened="Player_MediaOpened" MediaEnded="Player_MediaEnded" MediaFailed="Player_MediaFailed"/>
           <wv2:WebView2 x:Name="Web" Visibility="Collapsed" DefaultBackgroundColor="Black"/>
           <TextBlock x:Name="EmptyText" Foreground="{StaticResource Dim}" FontSize="16"
-                     HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="30"
-                     Text="영상 파일을 끌어다 놓거나, 위에 유튜브 링크를 붙여 넣으세요"/>
+                     HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="30"/>
           <StackPanel x:Name="SubPanel" VerticalAlignment="Bottom" Margin="30,0,30,28" IsHitTestVisible="False">
             <StackPanel.Effect>
               <DropShadowEffect Color="Black" BlurRadius="6" ShadowDepth="0" Opacity="1"/>
@@ -148,7 +153,7 @@
           </ListBox.ItemContainerStyle>
           <ListBox.ItemTemplate>
             <DataTemplate>
-              <Grid>
+              <Grid Opacity="{Binding RowOpacity}">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="48"/>
                   <ColumnDefinition Width="*"/>
