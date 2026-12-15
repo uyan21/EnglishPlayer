@@ -11,6 +11,12 @@ public sealed record ModelOption(string Key, string CliName, string ApiId, strin
     public override string ToString() => Label;
 }
 
+/// <summary>One entry of the main window's model list: an engine plus one of its models.</summary>
+public sealed record EngineModel(string Backend, ModelOption Model)
+{
+    public override string ToString() => $"{(Backend == "cli" ? "Claude" : Backend == "api" ? "Claude API" : AppSettings.LabelFor(Backend))} · {Model.Short}";
+}
+
 public sealed class AppSettings
 {
     public static readonly ModelOption[] Models =
@@ -35,20 +41,27 @@ public sealed class AppSettings
         new("gpt-6-luna", "gpt-6-luna", "", "GPT-6 Luna", "GPT-6 Luna"),
     ];
 
-    /// <summary>"cli" = Claude Code (subscription), "api" = Claude Messages API (API key), "agy" = Google Antigravity CLI, "codex" = OpenAI Codex CLI.</summary>
+    public static readonly ModelOption[] GrokModels =
+    [
+        new("grok-4.6", "grok-4.6", "", "Grok 4.6", "Grok 4.6"),
+        new("grok-4.5", "grok-4.5", "", "Grok 4.5", "Grok 4.5"),
+    ];
+
+    /// <summary>"cli" = Claude Code (subscription), "api" = Claude Messages API (API key), "agy" = Google Antigravity CLI, "codex" = OpenAI Codex CLI, "grok" = xAI Grok CLI.</summary>
     public string Backend { get; set; } = "cli";
     public string Model { get; set; } = "opus";
     public string AgyModel { get; set; } = "gemini-4-hydrogen-medium";
     public string CodexModel { get; set; } = "gpt-5.6-luna";
+    public string GrokModel { get; set; } = "grok-4.6";
 
-    public static ModelOption[] ModelsFor(string backend) => backend switch { "agy" => AgyModels, "codex" => CodexModels, _ => Models };
+    public static ModelOption[] ModelsFor(string backend) => backend switch { "agy" => AgyModels, "codex" => CodexModels, "grok" => GrokModels, _ => Models };
     [JsonIgnore] public string CurrentModelKey
     {
-        get => Backend switch { "agy" => AgyModel, "codex" => CodexModel, _ => Model };
-        set { switch (Backend) { case "agy": AgyModel = value; break; case "codex": CodexModel = value; break; default: Model = value; break; } }
+        get => Backend switch { "agy" => AgyModel, "codex" => CodexModel, "grok" => GrokModel, _ => Model };
+        set { switch (Backend) { case "agy": AgyModel = value; break; case "codex": CodexModel = value; break; case "grok": GrokModel = value; break; default: Model = value; break; } }
     }
-    /// <summary>Claude Code is the only backend with a subscription usage meter.</summary>
-    [JsonIgnore] public bool ShowsUsage => Backend == "cli";
+    /// <summary>Engines with a zero-cost usage source (Claude, Antigravity, Codex).</summary>
+    [JsonIgnore] public bool ShowsUsage => Backend is "cli" or "agy" or "codex";
     public bool CheckUpdates { get; set; } = true;
     /// <summary>How many translation jobs may run at the same time (1–8).</summary>
     public int MaxConcurrent { get; set; } = 3;
@@ -56,8 +69,8 @@ public sealed class AppSettings
     /// <summary>Last known YouTube sign-in state of the app's WebView2 profile (display only; the cookies are the truth).</summary>
     public bool YouTubeSignedIn { get; set; }
 
-    [JsonIgnore] public ModelOption ModelOption => ModelsFor(Backend).FirstOrDefault(m => m.Key == CurrentModelKey) ?? (Backend is "agy" or "codex" ? ModelsFor(Backend)[0] : Models[2]);
-    public static string LabelFor(string backend) => backend switch { "api" => "API", "agy" => "Antigravity", "codex" => "Codex", _ => "Claude Code" };
+    [JsonIgnore] public ModelOption ModelOption => ModelsFor(Backend).FirstOrDefault(m => m.Key == CurrentModelKey) ?? (Backend is "agy" or "codex" or "grok" ? ModelsFor(Backend)[0] : Models[2]);
+    public static string LabelFor(string backend) => backend switch { "api" => "API", "agy" => "Antigravity", "codex" => "Codex", "grok" => "Grok", _ => "Claude Code" };
     [JsonIgnore] public string BackendLabel => LabelFor(Backend);
 
     static string FilePath => Path.Combine(Util.AppData, "settings.json");

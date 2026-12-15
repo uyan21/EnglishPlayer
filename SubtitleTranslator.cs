@@ -100,6 +100,7 @@ public static class SubtitleTranslator
             }
             catch (OperationCanceledException) { throw; }
             catch (TimeoutException) { throw; }
+            catch (Exception ex) when (ClaudeAuth.LooksLikeRateLimit(ex.Message)) { throw; }   // the caller backs off, this isn't a bad reply
             catch (Exception ex) { failures++; last = ex; log?.Invoke("  error: " + ex.Message); }
         }
         return acc;

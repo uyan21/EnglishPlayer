@@ -71,7 +71,7 @@
         <Button DockPanel.Dock="Right" x:Name="BSettings" Click="Settings_Click" Content="설정" Margin="6,0,0,0"/>
         <Button DockPanel.Dock="Right" x:Name="BYtLogin" Click="YtLogin_Click" Content="유튜브 로그인" Margin="6,0,0,0"/>
         <Button DockPanel.Dock="Right" x:Name="BRetranslate" Click="Retranslate_Click" Content="다시 번역" Margin="6,0,0,0" IsEnabled="False"/>
-        <ComboBox DockPanel.Dock="Right" x:Name="ModelBox" Width="230" Margin="6,0,0,0" Focusable="False"
+        <ComboBox DockPanel.Dock="Right" x:Name="ModelBox" Width="250" Margin="6,0,0,0" Focusable="False"
                   VerticalContentAlignment="Center" FontSize="13" SelectionChanged="ModelBox_SelectionChanged"/>
         <Button DockPanel.Dock="Right" x:Name="BYouTube" Click="YouTube_Click" Content="유튜브 열기" Margin="6,0,0,0"/>
         <Grid>
@@ -142,6 +142,7 @@
           <Button x:Name="BEn" Style="{StaticResource Nav}" Click="En_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="A"/><TextBlock Text="영어 자막"/><TextBlock Style="{StaticResource NavKey}" Text="E"/></StackPanel></Button>
           <Button x:Name="BKo" Style="{StaticResource Nav}" Click="Ko_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="가"/><TextBlock Text="한글 자막"/><TextBlock Style="{StaticResource NavKey}" Text="K"/></StackPanel></Button>
           <Button x:Name="BHistory" Style="{StaticResource Nav}" Click="History_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE81C;"/><TextBlock Text="기록"/><TextBlock Style="{StaticResource NavKey}" Text="H"/></StackPanel></Button>
+          <Button x:Name="BBg" Style="{StaticResource Nav}" Click="BgWindow_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D9;"/><TextBlock Text="백그라운드 번역"/><TextBlock Style="{StaticResource NavKey}" Text="B"/></StackPanel></Button>
           <Button x:Name="BOpen" Style="{StaticResource Nav}" Click="Open_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8E5;"/><TextBlock Text="파일 열기"/><TextBlock Style="{StaticResource NavKey}" Text="O"/></StackPanel></Button>
         </WrapPanel>
       </StackPanel>

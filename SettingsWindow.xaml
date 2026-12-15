@@ -10,20 +10,20 @@
     <Style x:Key="Hint" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Dim}"/><Setter Property="FontSize" Value="12"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
     <Style x:Key="Head" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Dim}"/><Setter Property="FontSize" Value="13"/><Setter Property="Margin" Value="0,16,0,4"/></Style>
   </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
   <StackPanel Margin="22,14,22,18">
     <TextBlock Style="{StaticResource Head}" Margin="0,0,0,4" Text="번역 방식"/>
     <RadioButton x:Name="RCli" GroupName="b" Content="Claude Code (구독)" Checked="Backend_Changed"/>
     <RadioButton x:Name="RApi" GroupName="b" Content="Claude API (API 키)" Checked="Backend_Changed"/>
     <RadioButton x:Name="RAgy" GroupName="b" Content="Antigravity (Google 구독)" Checked="Backend_Changed"/>
     <RadioButton x:Name="RCodex" GroupName="b" Content="Codex (ChatGPT 구독)" Checked="Backend_Changed"/>
+    <RadioButton x:Name="RGrok" GroupName="b" Content="Grok (xAI 구독)" Checked="Backend_Changed"/>
 
     <TextBlock Style="{StaticResource Head}" Text="번역 모델"/>
-    <ComboBox x:Name="ModelBox" FontSize="13" Padding="6,4">
-      <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" Foreground="#111" FontSize="13"/></DataTemplate></ComboBox.ItemTemplate>
-    </ComboBox>
+    <ComboBox x:Name="ModelBox" FontSize="13" Padding="8,5"/>
 
     <DockPanel Margin="0,14,0,0">
-      <ComboBox x:Name="ConcBox" DockPanel.Dock="Right" Width="64" FontSize="13" Padding="6,3"/>
+      <ComboBox x:Name="ConcBox" DockPanel.Dock="Right" Width="64" FontSize="13" Padding="8,4"/>
       <TextBlock Text="동시 번역 수" VerticalAlignment="Center"/>
     </DockPanel>
 
@@ -42,7 +42,7 @@
     </DockPanel>
 
     <TextBlock Style="{StaticResource Head}" Text="API 키"/>
-    <PasswordBox x:Name="KeyBox" FontSize="13" Padding="6,4"/>
+    <PasswordBox x:Name="KeyBox" FontSize="13" Padding="6,4" Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}" CaretBrush="{StaticResource Text}"/>
     <TextBlock x:Name="KeyHint" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
     <CheckBox x:Name="ClearKey" Content="저장된 API 키 지우기" Margin="0,6,0,0"/>
 
@@ -62,4 +62,5 @@
       <Button Content="취소" IsCancel="True" Margin="0" Padding="18,7"/>
     </StackPanel>
   </StackPanel>
+  </ScrollViewer>
 </Window>

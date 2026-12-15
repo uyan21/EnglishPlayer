@@ -5,8 +5,9 @@ using System.Text.Json.Serialization;
 
 namespace EnglishPlayer;
 
-public sealed class HistoryEntry
+public sealed class HistoryEntry : System.ComponentModel.INotifyPropertyChanged
 {
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     public string Key { get; set; } = "";          // "yt:<id>" or "file:<full path>"
     public string Kind { get; set; } = "";         // "youtube" | "file"
     public string Title { get; set; } = "";
@@ -22,8 +23,9 @@ public sealed class HistoryEntry
     [JsonIgnore] public double Percent => Duration > 0 ? Math.Min(100, MaxPos / Duration * 100) : 0;
     [JsonIgnore] public string ProgressText => Duration > 0 ? $"{Util.Fmt(LastPos)} / {Util.Fmt(Duration)} ({Percent:0}%)" : Util.Fmt(LastPos);
     [JsonIgnore] public string WhenText => LastWatched.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-    [JsonIgnore] public string TransText { get; set; } = "";
-    [JsonIgnore] public string TransSep => TransText.Length > 0 ? "  ·  " : "";
+    string _trans = "";
+    [JsonIgnore] public string TransText { get => _trans; set { if (_trans == value) return; _trans = value; PropertyChanged?.Invoke(this, new(nameof(TransText))); PropertyChanged?.Invoke(this, new(nameof(TransVisible))); } }
+    [JsonIgnore] public System.Windows.Visibility TransVisible => _trans.Length > 0 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
     [JsonIgnore] public string KindText => Kind == "youtube" ? "유튜브" : "파일";
 }
 
@@ -99,7 +101,13 @@ public static class ClaudeAuth
     public static bool LooksLikeAuthError(string msg) =>
         msg.Contains("/login", StringComparison.OrdinalIgnoreCase) || msg.Contains("Invalid API key", StringComparison.OrdinalIgnoreCase)
         || msg.Contains("401") || msg.Contains("not logged in", StringComparison.OrdinalIgnoreCase)
-        || msg.Contains("OAuth", StringComparison.OrdinalIgnoreCase) || msg.Contains("authentication", StringComparison.OrdinalIgnoreCase);
+        || msg.Contains("OAuth", StringComparison.OrdinalIgnoreCase) || msg.Contains("not signed in", StringComparison.OrdinalIgnoreCase) || msg.Contains("not authenticated", StringComparison.OrdinalIgnoreCase) || msg.Contains("authentication", StringComparison.OrdinalIgnoreCase);
+
+    public static bool LooksLikeRateLimit(string msg) =>
+        msg.Contains("429") || msg.Contains("rate limit", StringComparison.OrdinalIgnoreCase) || msg.Contains("rate_limit", StringComparison.OrdinalIgnoreCase)
+        || msg.Contains("overloaded", StringComparison.OrdinalIgnoreCase) || msg.Contains("usage limit", StringComparison.OrdinalIgnoreCase)
+        || msg.Contains("too many requests", StringComparison.OrdinalIgnoreCase) || msg.Contains("quota", StringComparison.OrdinalIgnoreCase)
+        || msg.Contains("한도");
 
     /// <summary>Open a visible console running `claude auth login` (Windows Terminal if present).</summary>
     public static void OpenLoginConsole()
@@ -123,6 +131,16 @@ public static class ClaudeAuth
         {
             if (backend == "agy")
                 return AgyBackend.FindAgy() == null ? (State.NotInstalled, "") : (State.Unknown, "설치됨");
+            if (backend == "grok")
+            {
+                var grok = GrokBackend.FindGrok();
+                if (grok == null) return (State.NotInstalled, "");
+                var (gx, ga) = Cmd(grok, ["models"]);
+                var gr = await Proc.RunAsync(gx, ga, workDir: Util.Dir(Util.LocalData, "work"), timeout: TimeSpan.FromSeconds(30), ct: ct);
+                var gt = (gr.Out + " " + gr.Err).Trim();
+                if (gt.Contains("not authenticated", StringComparison.OrdinalIgnoreCase)) return (State.LoggedOut, gt);
+                return gr.Code == 0 ? (State.LoggedIn, "") : (State.Unknown, gt);
+            }
             var codex = CodexBackend.FindCodex();
             if (codex == null) return (State.NotInstalled, "");
             var (exe, args) = Cmd(codex, ["login", "status"]);

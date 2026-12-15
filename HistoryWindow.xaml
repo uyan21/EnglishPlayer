@@ -10,6 +10,23 @@
       <Button Content="닫기" IsCancel="True" Padding="16,7" Margin="0"/>
     </StackPanel>
     <TextBlock DockPanel.Dock="Top" x:Name="Header" Foreground="{StaticResource Dim}" FontSize="13" Margin="2,0,0,8"/>
+    <Border DockPanel.Dock="Top" x:Name="JobsBox" Visibility="Collapsed" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="5" Padding="12,8" Margin="0,0,0,10">
+      <StackPanel>
+        <TextBlock x:Name="JobsHead" Foreground="{StaticResource Acc}" FontSize="13" FontWeight="Bold" Margin="0,0,0,4"/>
+        <ItemsControl x:Name="JobsList">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Grid Margin="0,5,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                <ProgressBar Grid.Column="1" Value="{Binding Percent, Mode=OneWay}" Maximum="100" Height="8" Margin="10,0,0,0" Foreground="#5AA9E6" Background="#2A2E36" BorderThickness="0"/>
+                <TextBlock Grid.Column="2" Text="{Binding Text}" Foreground="{StaticResource Dim}" FontSize="13" TextAlignment="Right" VerticalAlignment="Center"/>
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </Border>
     <ListBox x:Name="List" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="List_MouseDoubleClick">
       <ListBox.ItemContainerStyle>
@@ -31,14 +48,20 @@
       </ListBox.ItemContainerStyle>
       <ListBox.ItemTemplate>
         <DataTemplate>
-          <StackPanel>
-            <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0">
-              <Run Text="{Binding KindText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding ProgressText, Mode=OneWay}" Foreground="#5AA9E6"/><Run Text="{Binding TransSep, Mode=OneWay}"/><Run Text="{Binding TransText, Mode=OneWay}" Foreground="#7BC47F"/><Run Text="  ·  "/><Run Text="{Binding WhenText, Mode=OneWay}"/>
-            </TextBlock>
-            <TextBlock Text="{Binding LastCueText}" Foreground="{StaticResource Ko}" Opacity="0.8" FontFamily="Arial" FontSize="13"
-                       FontStyle="Italic" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0" TextTrimming="CharacterEllipsis">
+                <Run Text="{Binding KindText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding ProgressText, Mode=OneWay}" Foreground="#5AA9E6"/><Run Text="  ·  "/><Run Text="{Binding WhenText, Mode=OneWay}"/>
+              </TextBlock>
+              <TextBlock Text="{Binding LastCueText}" Foreground="{StaticResource Ko}" Opacity="0.8" FontFamily="Arial" FontSize="13"
+                         FontStyle="Italic" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <Border Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Top" Background="#1F2D22" CornerRadius="9" Padding="9,2" Visibility="{Binding TransVisible}">
+              <TextBlock Text="{Binding TransText}" Foreground="#7BC47F" FontSize="13"/>
+            </Border>
+          </Grid>
         </DataTemplate>
       </ListBox.ItemTemplate>
     </ListBox>

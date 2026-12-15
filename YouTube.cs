@@ -102,6 +102,13 @@ public static class YouTube
         return r;
     }
 
+    /// <summary>Video ids of a playlist link (flat listing, no per-video requests).</summary>
+    public static async Task<List<string>> PlaylistIdsAsync(string url)
+    {
+        var r = await YtDlp(CancellationToken.None, "--yes-playlist", "--flat-playlist", "--print", "id", url);
+        return r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => Regex.IsMatch(x, "^[A-Za-z0-9_-]{11}$")).ToList();
+    }
+
     /// <summary>Self-update the standalone yt-dlp.exe (`-U`), or the pip package.</summary>
     public static async Task<string> UpdateYtDlpAsync()
     {

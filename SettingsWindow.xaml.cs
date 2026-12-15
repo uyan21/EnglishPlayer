@@ -9,9 +9,10 @@ public partial class SettingsWindow : Window
     public SettingsWindow(AppSettings s)
     {
         InitializeComponent();
+        MaxHeight = SystemParameters.WorkArea.Height;   // small screens: scroll instead of clipping
         _s = s;
         _loading = true;
-        (s.Backend switch { "api" => RApi, "agy" => RAgy, "codex" => RCodex, _ => RCli }).IsChecked = true;
+        (s.Backend switch { "api" => RApi, "agy" => RAgy, "codex" => RCodex, "grok" => RGrok, _ => RCli }).IsChecked = true;
         _loading = false;
         ModelBox.ItemsSource = AppSettings.ModelsFor(s.Backend);
         ModelBox.SelectedItem = s.ModelOption;
@@ -26,11 +27,22 @@ public partial class SettingsWindow : Window
             : Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") != null ? "ANTHROPIC_API_KEY 사용 중"
             : "";
         VersionText.Text = $"영어 듣기 플레이어 v{UpdateCheck.CurrentVersion} · {UpdateCheck.ModeLabel}";
-        Loaded += async (_, _) => { await RefreshLogin(); await RefreshYouTube(); };
+        Loaded += async (_, _) => { _ = ShowUsages(); await RefreshLogin(); await RefreshYouTube(); };
+    }
+
+    /// <summary>Remaining quota next to each engine's radio button.</summary>
+    async Task ShowUsages()
+    {
+        foreach (var (be, rb, name) in new[] { ("cli", RCli, "Claude Code (구독)"), ("agy", RAgy, "Antigravity (Google 구독)"), ("codex", RCodex, "Codex (ChatGPT 구독)") })
+        {
+            if (!Engines.Installed(be)) continue;
+            var u = await Engines.UsageAsync(be);
+            if (u != null) rb.Content = $"{name}  ·  {u.Text.Substring(u.Text.IndexOf(' ') + 1)}";
+        }
     }
 
     bool _loading = true;
-    string SelBackend => RApi.IsChecked == true ? "api" : RAgy.IsChecked == true ? "agy" : RCodex.IsChecked == true ? "codex" : "cli";
+    string SelBackend => RApi.IsChecked == true ? "api" : RAgy.IsChecked == true ? "agy" : RCodex.IsChecked == true ? "codex" : RGrok.IsChecked == true ? "grok" : "cli";
 
     async void Backend_Changed(object s, RoutedEventArgs e)
     {
@@ -47,9 +59,9 @@ public partial class SettingsWindow : Window
     {
         var be = SelBackend;
         bool claude = be == "cli";
-        LoginHead.Text = be switch { "agy" => "Antigravity 상태", "codex" => "Codex 로그인", "api" => "Claude Code 로그인", _ => "Claude Code 로그인" };
+        LoginHead.Text = be switch { "agy" => "Antigravity 상태", "codex" => "Codex 로그인", "grok" => "Grok 로그인", "api" => "Claude Code 로그인", _ => "Claude Code 로그인" };
         BLogin.Visibility = BCheckLogin.Visibility = (claude || be == "api") ? Visibility.Visible : Visibility.Collapsed;
-        if (be is "agy" or "codex")
+        if (be is "agy" or "codex" or "grok")
         {
             LoginText.Text = "확인 중…";
             var (os, od) = await ClaudeAuth.CheckOtherAsync(be);

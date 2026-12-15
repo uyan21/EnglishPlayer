@@ -173,6 +173,52 @@ public sealed class CodexBackend(ModelOption model) : CliBackend(model)
     }
 }
 
+/// <summary>xAI Grok CLI headless (`grok --prompt-file`), the user's own Grok login. No agent turns beyond one, web search off.</summary>
+public sealed class GrokBackend(ModelOption model) : CliBackend(model)
+{
+    public override string Name => $"Grok · {Model.Short}";
+
+    public static string? FindGrok()
+    {
+        var npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "grok.cmd");
+        if (File.Exists(npm)) return npm;
+        return Util.FindOnPath("grok.exe") ?? Util.FindOnPath("grok.cmd");
+    }
+
+    protected override string? Find() => FindGrok();
+    protected override string NotFoundMessage => "Grok(grok)를 찾지 못했어요";
+    protected override IDictionary<string, string?>? Env { get; } = new Dictionary<string, string?> { ["XAI_API_KEY"] = null, ["GROK_API_KEY"] = null };
+
+    protected override (List<string>, string?, string?) Build(string system, string user)
+    {
+        var file = Path.Combine(Path.GetTempPath(), "ep_grok_" + Guid.NewGuid().ToString("N") + ".txt");
+        File.WriteAllText(file, system + "\n\n" + user, new UTF8Encoding(false));
+        return (new List<string>
+        {
+            "--prompt-file", file, "--verbatim", "--output-format", "json", "-m", Model.CliName,
+            "--max-turns", "1", "--disable-web-search", "--no-subagents", "--no-plan", "--permission-mode", "dontAsk",
+        }, null, file);
+    }
+
+    protected override LlmReply Parse(Proc.Result r, string? outFile)
+    {
+        var o = r.Out.Trim();
+        if (o.Length == 0) throw new Exception($"Grok 오류 (exit {r.Code}): " + Trim(r.Err));
+        try
+        {
+            if (JsonNode.Parse(o) is JsonObject j)
+            {
+                if (j["type"]?.ToString() == "error") throw new Exception("Grok 오류: " + Trim(j["message"]?.ToString() ?? o));
+                if (j["is_error"]?.GetValue<bool>() == true || j["error"] != null) throw new Exception("Grok 오류: " + Trim(j["error"]?.ToString() ?? j["result"]?.ToString() ?? o));
+                foreach (var k in new[] { "result", "response", "text", "output", "content", "message" })
+                    if (j[k] is JsonValue v && v.TryGetValue<string>(out var t) && t.Length > 0) return new LlmReply(t, "");
+            }
+        }
+        catch (JsonException) { }
+        return new LlmReply(o, "");   // plain text: the translator extracts the JSON object itself
+    }
+}
+
 /// <summary>Claude Messages API via the official C# SDK, with an API key the user entered.</summary>
 public sealed class ClaudeApiBackend(ModelOption model, string apiKey) : ILlmBackend
 {
