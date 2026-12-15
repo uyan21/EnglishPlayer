@@ -85,6 +85,7 @@ public partial class MainWindow : Window
             _ = RefreshUsageAsync(force: true);
             _ = RefreshEnginesAsync();
             new DispatcherTimer(TimeSpan.FromMinutes(5), DispatcherPriority.Background, (_, _) => _ = RefreshUsageAsync(force: true), Dispatcher).Start();
+            _ = AutoUpdateYtDlpAsync();
             _ = CheckForUpdateAsync(force: Environment.GetEnvironmentVariable("EP_UPDATE_URL") != null);   // test feed → check now
         };
         Title = BaseTitle;
@@ -332,7 +333,6 @@ public partial class MainWindow : Window
             SetStatus(ex.Message, ex.Detail);
             ListHeader.Text = "자막을 가져오지 못했어요";
             ShowRetry(input);
-            OfferYtDlpUpdate(ex.Message);
         }
         catch (YtFetchException ex)
         {
@@ -391,9 +391,17 @@ public partial class MainWindow : Window
                     await Task.Delay(1000, ct);
                 }
             }
+            catch (YtDlpException ex) when (!_forcedYtDlpUpdate && YouTube.LooksFixableByUpdate(ex.Detail))
+            {
+                _forcedYtDlpUpdate = true;   // once per session
+                Log("captions yt-dlp error, forcing yt-dlp update then retry: " + ex.Detail);
+                status("yt-dlp 업데이트 중…", null);
+                if (await YouTube.UpdateYtDlpAsync(_settings, true, Log) is { } changed) SetStatus(changed);
+            }
             finally { YouTubeAuth.DeleteCookieFile(); }
         }
     }
+    bool _forcedYtDlpUpdate;
 
     string? _retryInput;
     void ShowRetry(string input) { _retryInput = input; BRetry.Visibility = Visibility.Visible; }
@@ -1168,13 +1176,13 @@ public partial class MainWindow : Window
     void NoticeClose_Click(object s, RoutedEventArgs e) => NoticeBar.Visibility = Visibility.Collapsed;
     void FromStart_Click(object s, RoutedEventArgs e) => FromStart();
 
-    async void OfferYtDlpUpdate(string why)
+    async Task AutoUpdateYtDlpAsync()
     {
-        if (MessageBox.Show(this, why + "\n\nyt-dlp를 업데이트할까요?",
-                "yt-dlp 업데이트", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        SetStatus("yt-dlp 업데이트 중…");
-        try { SetStatus("yt-dlp: " + await YouTube.UpdateYtDlpAsync() + ""); }
-        catch (Exception ex) { SetStatus("yt-dlp 업데이트 실패: " + ex.Message); }
+        try
+        {
+            if (await YouTube.UpdateYtDlpAsync(_settings, false, Log) is { } changed) SetStatus(changed);
+        }
+        catch (Exception ex) { Log("yt-dlp auto-update: " + ex.Message); }
     }
 
     void CueList_Click(object s, MouseButtonEventArgs e)

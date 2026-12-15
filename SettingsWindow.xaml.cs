@@ -26,7 +26,7 @@ public partial class SettingsWindow : Window
             : saved ? "키 저장됨"
             : Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") != null ? "ANTHROPIC_API_KEY 사용 중"
             : "";
-        VersionText.Text = $"영어 듣기 플레이어 v{UpdateCheck.CurrentVersion} · {UpdateCheck.ModeLabel}";
+        VersionText.Text = $"영어 듣기 플레이어 v{UpdateCheck.CurrentVersion} · {UpdateCheck.ModeLabel}{(YouTube.YtDlpVersion is { } yv ? " · yt-dlp " + yv : "")}";
         Loaded += async (_, _) => { _ = ShowUsages(); await RefreshLogin(); await RefreshYouTube(); };
     }
 
@@ -135,13 +135,6 @@ public partial class SettingsWindow : Window
     {
         try { await YouTubeAuth.SignOutAsync(this); } catch (Exception ex) { YtLoginText.Text = ex.Message; return; }
         await RefreshYouTube();
-    }
-
-    async void UpdateYtDlp_Click(object s, RoutedEventArgs e)
-    {
-        YtText.Text = "업데이트 중…";
-        try { YtText.Text = await YouTube.UpdateYtDlpAsync(); }
-        catch (Exception ex) { YtText.Text = ex.Message; }
     }
 
     void Save_Click(object s, RoutedEventArgs e)

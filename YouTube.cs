@@ -93,13 +93,19 @@ public static class YouTube
 
     public static string? YtDlpPath => YtDlpCommand()?.exe;
 
+    /// <summary>Every yt-dlp run and the self-update go through this lock, so the exe is never replaced while a fetch uses it.</summary>
+    static readonly SemaphoreSlim YtLock = new(1, 1);
+
     static async Task<Proc.Result> YtDlp(CancellationToken ct, params string[] args)
     {
         var cmd = YtDlpCommand() ?? throw new YtDlpException("yt-dlp를 찾지 못했어요");
         var a = new List<string>(cmd.prefix) { "--no-warnings", "--no-playlist", "--sleep-requests", "1" };
         if (Util.FindOnPath("node.exe") != null) { a.Add("--js-runtimes"); a.Add("node"); }
         a.AddRange(args);
-        var r = await Proc.RunAsync(cmd.exe, a, timeout: TimeSpan.FromMinutes(5), ct: ct);
+        Proc.Result r;
+        await YtLock.WaitAsync(ct);
+        try { r = await Proc.RunAsync(cmd.exe, a, timeout: TimeSpan.FromMinutes(5), ct: ct); }
+        finally { YtLock.Release(); }
         if (r.Code != 0 && r.Err.Contains("No module named yt_dlp"))
             throw new YtDlpException("yt-dlp가 설치되어 있지 않아요.");
         return r;
@@ -112,15 +118,57 @@ public static class YouTube
         return r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => Regex.IsMatch(x, "^[A-Za-z0-9_-]{11}$")).ToList();
     }
 
-    /// <summary>Self-update the standalone yt-dlp.exe (`-U`), or the pip package.</summary>
-    public static async Task<string> UpdateYtDlpAsync()
+    /// <summary>Installed yt-dlp version (set once known), e.g. "2026.12.12".</summary>
+    public static string? YtDlpVersion { get; private set; }
+
+    static async Task<string?> VersionAsync((string exe, List<string> prefix) cmd)
     {
-        var cmd = YtDlpCommand() ?? throw new Exception("yt-dlp를 찾지 못했어요.");
-        var args = cmd.prefix.Count == 0 ? new List<string> { "-U" } : new List<string> { "-m", "pip", "install", "-U", "yt-dlp" };
-        var r = await Proc.RunAsync(cmd.exe, args, timeout: TimeSpan.FromMinutes(5));
-        var text = (r.Out + "\n" + r.Err).Trim();
-        return r.Code == 0 ? LastLine(text) : "업데이트 실패: " + LastLine(text);
+        try
+        {
+            var r = await Proc.RunAsync(cmd.exe, [.. cmd.prefix, "--version"], timeout: TimeSpan.FromSeconds(60));
+            var v = LastLine(r.Out);
+            return r.Code == 0 && v.Length > 0 ? v : null;
+        }
+        catch { return null; }
     }
+
+    static readonly TimeSpan UpdateGap = TimeSpan.FromHours(6);
+
+    /// <summary>
+    /// Self-update the standalone yt-dlp.exe (`-U`), or the pip package. Skipped when the last successful check was under 6 h ago
+    /// (unless force). Returns "old → new" only if the version changed; failures (offline, read-only folder) are only logged.
+    /// </summary>
+    public static async Task<string?> UpdateYtDlpAsync(AppSettings settings, bool force, Action<string> log)
+    {
+        var cmd = YtDlpCommand();
+        if (cmd == null) { log("yt-dlp update: yt-dlp not found"); return null; }
+        if (!force && DateTime.UtcNow - settings.LastYtDlpCheck < UpdateGap)
+        {
+            YtDlpVersion ??= await VersionAsync(cmd.Value);
+            log($"yt-dlp update skipped (checked < 6 h ago), version {YtDlpVersion}");
+            return null;
+        }
+        await YtLock.WaitAsync();
+        try
+        {
+            var before = await VersionAsync(cmd.Value);
+            var args = cmd.Value.prefix.Count == 0 ? new List<string> { "-U" } : new List<string> { "-m", "pip", "install", "-U", "yt-dlp" };
+            var r = await Proc.RunAsync(cmd.Value.exe, args, timeout: TimeSpan.FromMinutes(5));
+            var after = await VersionAsync(cmd.Value) ?? before;
+            if (after != null) YtDlpVersion = after;
+            log($"yt-dlp update (force={force}) exit={r.Code} {before} → {after}: {LastLine((r.Out + "\n" + r.Err).Trim())}");
+            if (r.Code != 0) return null;
+            settings.LastYtDlpCheck = DateTime.UtcNow;
+            try { settings.Save(); } catch { }
+            return before != null && after != null && before != after ? $"yt-dlp {before} → {after}" : null;
+        }
+        catch (Exception ex) { log("yt-dlp update failed: " + ex.Message); return null; }
+        finally { YtLock.Release(); }
+    }
+
+    /// <summary>True for extractor/format breakage that a newer yt-dlp may fix (not rate limits, offline, unavailable/private videos).</summary>
+    public static bool LooksFixableByUpdate(string detail) =>
+        !Regex.IsMatch(detail, @"unavailable|private|members-only|age|copyright|removed|deleted|getaddrinfo|Unable to download webpage|Temporary failure|timed out|Connection|network|Name or service", RegexOptions.IgnoreCase);
 
     /// <summary>Whisper fallback needs Python with faster-whisper (not bundled with the portable release).</summary>
     public static async Task<bool> WhisperAvailableAsync()

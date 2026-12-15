@@ -66,6 +66,8 @@ public sealed class AppSettings
     /// <summary>How many translation jobs may run at the same time (1–8).</summary>
     public int MaxConcurrent { get; set; } = 3;
     public DateTime LastUpdateCheck { get; set; }
+    /// <summary>Last successful yt-dlp self-update check (UTC); the automatic check runs at most every 6 h.</summary>
+    public DateTime LastYtDlpCheck { get; set; }
     /// <summary>Last known YouTube sign-in state of the app's WebView2 profile (display only; the cookies are the truth).</summary>
     public bool YouTubeSignedIn { get; set; }
 
