@@ -56,11 +56,10 @@ public static class UpdateCheck
 
     public sealed record Release(Version Version, string Url, UpdateInfo? Info);
 
-    /// <summary>Returns a newer release, or null. force = ignore the once-a-day limit and the setting.</summary>
+    /// <summary>Returns a newer release, or null. Checked at every start; force = ignore the setting.</summary>
     public static async Task<Release?> CheckAsync(AppSettings s, bool force = false)
     {
         if (!s.CheckUpdates && !force) return null;
-        if (!force && DateTime.UtcNow - s.LastUpdateCheck < TimeSpan.FromHours(24)) return null;
         try
         {
             if (IsInstalled)
