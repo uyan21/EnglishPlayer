@@ -1,5 +1,7 @@
+using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace EnglishPlayer;
 
@@ -28,7 +30,6 @@ public static class SubtitleTranslator
         }
         return h;
     }
-    sealed record OutDoc(List<OutCue>? cues);
 
     /// <summary>Time-based chunks: a short first chunk so playback can start fast, then longer ones.
     /// Boundaries fall on the longest pause near each cut. Returns [a,b) fragment index ranges.</summary>
@@ -63,64 +64,166 @@ public static class SubtitleTranslator
         return list;
     }
 
-    public static async Task<List<CueRec>> TranslateRangeAsync(string title, IReadOnlyList<Fragment> frags, int a, int b,
+    /// <summary>Smallest range a failing range is split down to.</summary>
+    const int MinSplit = 10;
+    /// <summary>Upper bound on model calls for one chunk, splits included.</summary>
+    const int MaxCalls = 24;
+    sealed class Budget { public int Calls; }
+
+    public static Task<List<CueRec>> TranslateRangeAsync(string title, IReadOnlyList<Fragment> frags, int a, int b,
         IReadOnlyList<CueRec> context, ILlmBackend llm, Action<string>? log, CancellationToken ct)
+        => RangeAsync(title, frags, a, b, context, llm, log, new Budget(), ct);
+
+    static async Task<List<CueRec>> RangeAsync(string title, IReadOnlyList<Fragment> frags, int a, int b,
+        IReadOnlyList<CueRec> context, ILlmBackend llm, Action<string>? log, Budget budget, CancellationToken ct)
     {
         // Models sometimes stop early on a long range. Keep the contiguous part they did cover and
         // ask again only for the rest (with the new cues as context), instead of redoing the whole range.
+        // A range that still fails after one retry is split in halves (down to MinSplit fragments).
         var acc = new List<CueRec>();
-        int cur = a, failures = 0, calls = 0;
+        int cur = a, failures = 0;
         Exception? last = null;
         while (cur < b)
         {
             ct.ThrowIfCancellationRequested();
-            if (failures >= 2 || calls >= 8) throw last ?? new Exception("번역 실패");
-            calls++;
-            try
+            bool split = failures >= 2 || budget.Calls >= MaxCalls;
+            if (!split)
             {
-                var ctx = acc.Count > 0 ? acc : context;
-                var prompt = BuildPrompt(title, frags, cur, b, ctx, failures > 0);
-                var reply = await llm.CompleteAsync(SystemPrompt, prompt, ct);
-                if (Environment.GetEnvironmentVariable("EP_DUMP_REPLIES") is { Length: > 0 } dump)   // debug hook
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(dump, $"call_{DateTime.Now:HHmmss_fff}_{cur}-{b - 1}.txt"), prompt + "\n\n===== REPLY =====\n" + reply.Text);
-                var (cues, next) = ParsePrefix(reply.Text, frags, cur, b, IsolatedHints(frags));
-                log?.Invoke($"[{llm.Name}] frags {cur}-{b - 1} ({frags[cur].S:F0}s-{frags[b - 1].E:F0}s): {reply.UsageNote}; covered {cur}-{next - 1}");
-                if (cues == null) { failures++; last = new Exception("응답 JSON을 읽지 못했어요"); continue; }
-                if (next <= cur) { failures++; last = new Exception("응답에 자막이 없어요"); continue; }
-                acc.AddRange(cues);
-                cur = next;
-                failures = 0;
+                budget.Calls++;
+                string prompt = "", raw = "", note = "";
+                try
+                {
+                    var ctx = acc.Count > 0 ? acc : context;
+                    prompt = BuildPrompt(title, frags, cur, b, ctx, failures > 0);
+                    var reply = await llm.CompleteAsync(SystemPrompt, prompt, ct);
+                    raw = reply.Text; note = reply.UsageNote;
+                    if (Environment.GetEnvironmentVariable("EP_DUMP_REPLIES") is { Length: > 0 } dump)   // debug hook
+                        File.WriteAllText(Path.Combine(dump, $"call_{DateTime.Now:HHmmss_fff}_{cur}-{b - 1}.txt"), prompt + "\n\n===== REPLY =====\n" + reply.Text);
+                    var (cues, next, why) = ParsePrefix(reply.Text, frags, cur, b, IsolatedHints(frags));
+                    log?.Invoke($"[{llm.Name}] frags {cur}-{b - 1} ({frags[cur].S:F0}s-{frags[b - 1].E:F0}s): {note}; covered {cur}-{next - 1}" + (why != null ? "; " + why : ""));
+                    if (cues == null || next <= cur)
+                    {
+                        failures++;
+                        last = new Exception(cues == null ? "응답 JSON을 읽지 못했어요" : "응답에 자막이 없어요");
+                        SaveFailedReply(llm.Name, cur, b, note, why ?? "no cues", raw);
+                        continue;
+                    }
+                    acc.AddRange(cues);
+                    cur = next;
+                    failures = 0;
+                    continue;
+                }
+                catch (MaxTokensException ex) { last = ex; split = true; log?.Invoke("  " + ex.Message); }
+                catch (OperationCanceledException) { throw; }
+                catch (TimeoutException) { throw; }
+                // the caller backs off / asks for a login; these aren't bad replies
+                catch (Exception ex) when (ClaudeAuth.LooksLikeRateLimit(ex.Message) || ClaudeAuth.LooksLikeAuthError(ex.Message)) { throw; }
+                catch (Exception ex) { failures++; last = ex; log?.Invoke("  error: " + ex.Message); }
             }
-            catch (MaxTokensException) when (b - cur > 20)
+            if (split)
             {
+                if (b - cur < 2 * MinSplit || budget.Calls >= MaxCalls) throw last ?? new Exception("번역 실패");
                 int mid = cur + (b - cur) / 2;
-                var first = await TranslateRangeAsync(title, frags, cur, mid, acc.Count > 0 ? acc : context, llm, log, ct);
-                acc.AddRange(first);
-                cur = mid;
+                log?.Invoke($"  split {cur}-{b - 1} → {cur}-{mid - 1} + {mid}-{b - 1}");
+                acc.AddRange(await RangeAsync(title, frags, cur, mid, acc.Count > 0 ? acc : context, llm, log, budget, ct));
+                acc.AddRange(await RangeAsync(title, frags, mid, b, acc, llm, log, budget, ct));
+                return acc;
             }
-            catch (OperationCanceledException) { throw; }
-            catch (TimeoutException) { throw; }
-            catch (Exception ex) when (ClaudeAuth.LooksLikeRateLimit(ex.Message)) { throw; }   // the caller backs off, this isn't a bad reply
-            catch (Exception ex) { failures++; last = ex; log?.Invoke("  error: " + ex.Message); }
         }
         return acc;
     }
 
-    /// <summary>Parse the reply and return the cues that cover fragments contiguously from `a`
-    /// (a gap of 1–2 skipped fragments is filled with untranslated text), and the first index not covered.</summary>
-    static (List<CueRec>? cues, int next) ParsePrefix(string text, IReadOnlyList<Fragment> f, int a, int b, bool[]? hints = null)
+    static readonly object FailedGate = new();
+    /// <summary>Keeps the last reply that could not be used, for diagnosis (overwritten each time, size-capped).</summary>
+    static void SaveFailedReply(string engine, int a, int b, string note, string why, string raw)
     {
-        var s = text.Trim();
-        if (s.StartsWith("```")) { s = s[(s.IndexOf('\n') + 1)..]; if (s.EndsWith("```")) s = s[..^3]; }
-        int i0 = s.IndexOf('{'), i1 = s.LastIndexOf('}');
-        if (i0 < 0 || i1 <= i0) return (null, a);
-        OutDoc? doc;
-        try { doc = JsonSerializer.Deserialize<OutDoc>(s[i0..(i1 + 1)]); } catch { return (null, a); }
-        if (doc?.cues == null) return (null, a);
+        try
+        {
+            const int Cap = 200_000;
+            var body = raw.Length > Cap ? raw[..Cap] + $"\n…(truncated, {raw.Length} chars)" : raw;
+            var text = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [{engine}] frags {a}-{b - 1}\n{note}\n{why}\n===== REPLY ({raw.Length} chars) =====\n{body}\n";
+            lock (FailedGate) File.WriteAllText(Path.Combine(Util.LocalData, "last-failed-reply.txt"), text, new UTF8Encoding(false));
+        }
+        catch { }
+    }
+
+    /// <summary>Cue objects in a reply, as tolerant as possible: prose or code fences around the JSON, a bare array,
+    /// a reply cut off mid-array (complete items are kept), ids as strings, a malformed item (skipped).</summary>
+    static List<OutCue>? ReadCues(string text, out string? why)
+    {
+        why = null;
+        var items = new List<OutCue>();
+        int found = 0;
+        // every innermost {...} object (cue objects contain no nested objects), strings and escapes respected
+        var stack = new List<(int start, bool child)>();
+        bool inStr = false, esc = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (inStr)
+            {
+                if (esc) esc = false;
+                else if (ch == '\\') esc = true;
+                else if (ch == '"') inStr = false;
+                continue;
+            }
+            if (ch == '"' && stack.Count > 0) inStr = true;
+            else if (ch == '{')
+            {
+                if (stack.Count > 0) stack[^1] = (stack[^1].start, true);
+                stack.Add((i, false));
+            }
+            else if (ch == '}' && stack.Count > 0)
+            {
+                var (st, child) = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+                if (child) continue;
+                found++;
+                if (ToCue(text[st..(i + 1)]) is { } c) items.Add(c);
+            }
+        }
+        if (items.Count > 0) return items;
+        why = found == 0 ? $"no JSON object in reply ({text.Length} chars)" : $"{found} objects, none a cue";
+        return null;
+    }
+
+    static OutCue? ToCue(string json)
+    {
+        JsonObject? o;
+        try { o = JsonNode.Parse(json) as JsonObject; } catch { return null; }
+        if (o == null || Int(o["f"]) is not int f) return null;
+        int t = Int(o["t"]) ?? f;
+        return new OutCue(f, t, Str(o["en"]), Str(o["ko"]), Bool(o["noise"]));
+
+        static int? Int(JsonNode? n)
+        {
+            if (n is not JsonValue v) return null;
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<double>(out var d) && d == Math.Floor(d) && Math.Abs(d) < int.MaxValue) return (int)d;
+            if (v.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), out i)) return i;
+            return null;
+        }
+        static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : n?.ToString();
+        static bool? Bool(JsonNode? n)
+        {
+            if (n is not JsonValue v) return null;
+            if (v.TryGetValue<bool>(out var b)) return b;
+            if (v.TryGetValue<string>(out var s) && bool.TryParse(s.Trim(), out b)) return b;
+            return null;
+        }
+    }
+
+    /// <summary>Parse the reply and return the cues that cover fragments contiguously from `a`
+    /// (a gap of 1–2 skipped fragments is filled with untranslated text), the first index not covered,
+    /// and why nothing usable was found (null when cues were read).</summary>
+    static (List<CueRec>? cues, int next, string? why) ParsePrefix(string text, IReadOnlyList<Fragment> f, int a, int b, bool[]? hints = null)
+    {
+        var read = ReadCues(text, out var why);
+        if (read == null) return (null, a, why);
 
         var list = new List<CueRec>();
         int expected = a;
-        foreach (var c in doc.cues.OrderBy(c => c.f))
+        foreach (var c in read.OrderBy(c => c.f))
         {
             int from = Math.Max(c.f, expected), to = Math.Min(c.t, b - 1);
             if (to < from || from >= b) continue;
@@ -134,7 +237,7 @@ public static class SubtitleTranslator
             list.Add(noise ? new(f[from].S, f[to].E, "♪", "♪", true) : new(f[from].S, f[to].E, en, (c.ko ?? "").Trim()));
             expected = to + 1;
         }
-        return (list, expected);
+        return (list, expected, list.Count == 0 ? $"{read.Count} cues, none in {a}-{b - 1}" : null);
     }
 
     static string BuildPrompt(string title, IReadOnlyList<Fragment> f, int a, int b, IReadOnlyList<CueRec> context, bool strict)

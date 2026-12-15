@@ -42,10 +42,10 @@ public sealed class BgRow : INotifyPropertyChanged
         {
             if (j.Aborted) { Status = "오류: " + j.Status; StatusBrush = Red; }
             else if (TransJobs.IsPaused(j.Backend)) { int s = TransJobs.PausedSeconds(j.Backend); Status = $"한도 대기 {s / 60}:{s % 60:00}"; StatusBrush = Amber; }
-            else if (j.InFlight.Count > 0) { Status = "번역 중"; StatusBrush = Blue; }
+            else if (j.InFlight.Count > 0) { Status = j.State.FailedCount > 0 ? $"번역 중 · 실패 {j.State.FailedCount}" : "번역 중"; StatusBrush = Blue; }
             else { Status = "대기"; StatusBrush = Dim; }
         }
-        else { Status = e.Final; StatusBrush = e.Final == "완료" ? Green : e.Final.StartsWith("오류") ? Red : Dim; }
+        else { Status = e.Final; StatusBrush = e.Final == "완료" ? Green : e.Final.StartsWith("오류") || e.Final.StartsWith("번역 실패") ? Red : Dim; }
         CanCancel = j != null || e.Fetch.Length > 0;
         CanRetranslate = e.Fetch.Length == 0 && (j != null || e.Total > 0);
         PropertyChanged?.Invoke(this, new(string.Empty));

@@ -16,11 +16,14 @@ public sealed class TranslationState
         public int B { get; set; }
         public List<CueRec>? Cues { get; set; }   // null = not translated yet
         public string? Model { get; set; }
+        /// <summary>Gave up on this chunk in the last run (English only); retried by the next run.</summary>
+        public bool? Failed { get; set; }
     }
     public string Model { get; set; } = "";
     public string Backend { get; set; } = "";
     public List<Chunk> Chunks { get; set; } = new();
     public bool Complete => Chunks.Count > 0 && Chunks.All(c => c.Cues != null);
+    [System.Text.Json.Serialization.JsonIgnore] public int FailedCount => Chunks.Count(c => c.Cues == null && c.Failed == true);
 }
 
 /// <summary>yt-dlp looks broken against the current YouTube (extractor/signature errors): the UI suggests updating yt-dlp.</summary>

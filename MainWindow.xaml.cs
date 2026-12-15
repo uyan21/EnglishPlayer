@@ -448,7 +448,7 @@ public partial class MainWindow : Window
     void StartIfWaiting()
     {
         if (_media != _yt || !_yt.Ready || !_autoHold) return;
-        if (_state != null && _state.Chunks.Count > 0 && _state.Chunks[0].Cues != null)
+        if (_state != null && _state.Chunks.Count > 0 && (_state.Chunks[0].Cues != null || _state.Chunks[0].Failed == true))
         {
             _autoHold = false;
             if (!_yt.IsPlaying && _yt.Position < 1) _yt.Play();
@@ -538,6 +538,9 @@ public partial class MainWindow : Window
     /// <summary>Start translating the video on screen as a background job that outlives it.</summary>
     void StartJob(string id, VideoMeta meta, List<Fragment> frags, TranslationState st, bool background = false, string? backend = null, ModelOption? model = null)
     {
+        bool hadFailed;
+        lock (st) { hadFailed = st.FailedCount > 0; foreach (var c in st.Chunks) c.Failed = null; }   // a new run retries the chunks the last one gave up on
+        if (hadFailed && _ytId == id && _state == st) RebuildCues();
         var job = new TransJob
         {
             Id = id, Title = meta.Title, Meta = meta, Frags = frags, State = st,
@@ -566,6 +569,11 @@ public partial class MainWindow : Window
             {
                 StatusOf(job, $"번역 완료 ({HeaderModel(st)}) · {Util.Fmt(_openClock.Elapsed.TotalSeconds)} 걸림");
                 Log($"[{id}] all chunks done");
+            }
+            else if (st.FailedCount > 0)
+            {
+                StatusOf(job, $"번역 실패 {st.FailedCount}개");
+                Log($"[{id}] finished with {st.FailedCount} failed chunks");
             }
         }
         catch (OperationCanceledException) { }
@@ -596,7 +604,7 @@ public partial class MainWindow : Window
         lock (st) context = ci > 0 && st.Chunks[ci - 1].Cues is { } prev ? prev : new List<CueRec>();
         var sw = Stopwatch.StartNew();
         Log($"[{id}] chunk {ci + 1}/{st.Chunks.Count} start ({llm.Name}) {Util.Fmt(frags[chunk.A].S)}~{Util.Fmt(frags[chunk.B - 1].E)}, in flight {job.InFlight.Count}, slots {TransJobs.Running}/{TransJobs.MaxRunning}");
-        StatusOf(job, $"번역 중 ({llm.Name}) {job.DoneChunks}/{st.Chunks.Count} · 동시 {job.InFlight.Count}");
+        StatusOf(job, Progress(job, llm));
         List<CueRec> cues;
         try
         {
@@ -631,11 +639,28 @@ public partial class MainWindow : Window
             if (!ok) { var m = "로그인하지 않아 번역을 멈췄어요."; TransJobs.Abort(job, m); StatusOf(job, m); }
             return;   // chunk is dispatched again
         }
+        catch (Exception ex) when (job.Backend == "api" && ClaudeAuth.LooksLikeAuthError(ex.Message))
+        {
+            Log($"[{id}] chunk {ci + 1} auth error: " + ex.Message);
+            var m = "번역 실패: " + OneLine(ex.Message);
+            TransJobs.Abort(job, m); StatusOf(job, m, ex.Message); return;
+        }
         catch (Exception ex)
         {
-            Log($"[{id}] chunk {ci + 1} failed: " + ex.Message);
-            var m = "번역 실패: " + OneLine(ex.Message) + " (영어 자막은 그대로 볼 수 있어요)";
-            TransJobs.Abort(job, m); StatusOf(job, m, ex.Message); return;
+            // give up on this chunk only (English only for its range); the other chunks go on
+            Log($"[{id}] chunk {ci + 1}/{st.Chunks.Count} failed after {sw.Elapsed.TotalSeconds:F1}s: " + ex.Message);
+            lock (st)
+            {
+                if (ct.IsCancellationRequested) return;
+                chunk.Failed = true;
+                YouTube.SaveState(id, st);
+            }
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_ytId == id && _state == st) { RebuildCues(); StartIfWaiting(); }
+                StatusOf(job, Progress(job, llm), ex.Message);
+            });
+            return;
         }
         lock (st)
         {
@@ -656,12 +681,18 @@ public partial class MainWindow : Window
                 if (first) { _firstReported = true; Log($"[{id}] first playable subtitles at t+{_openClock.Elapsed.TotalSeconds:F1}s"); }
                 StartIfWaiting();
             }
-            if (!st.Complete) StatusOf(job, $"번역 중 ({llm.Name}) {job.DoneChunks}/{st.Chunks.Count} · 동시 {job.InFlight.Count}");
+            if (!st.Complete) StatusOf(job, Progress(job, llm));
             _ = RefreshUsageAsync();
             TransJobs.Raise();
         });
     }
     bool _firstReported;
+
+    static string Progress(TransJob job, ILlmBackend llm)
+    {
+        var st = job.State;
+        return $"번역 중 ({llm.Name}) {job.DoneChunks}/{st.Chunks.Count} · 동시 {job.InFlight.Count}" + (st.FailedCount > 0 ? $" · 실패 {st.FailedCount}" : "");
+    }
 
     // =====================================================================
     //  Background translation (window with a live list)
@@ -752,7 +783,7 @@ public partial class MainWindow : Window
         var st = old?.State ?? (onScreen ? _state : null) ?? (frags != null ? BuildState(id, frags) : null);
         if (meta == null || frags == null || st == null) return;
         old?.Cts.Cancel();
-        lock (st) { foreach (var c in st.Chunks) { c.Cues = null; c.Model = null; } YouTube.SaveState(id, st); }
+        if (st.Complete) lock (st) { foreach (var c in st.Chunks) { c.Cues = null; c.Model = null; } YouTube.SaveState(id, st); }
         if (onScreen) { RebuildCues(); _openClock.Restart(); _firstReported = false; }
         e.Final = "";
         StartJob(id, meta, frags, st, background: !onScreen);
@@ -780,6 +811,7 @@ public partial class MainWindow : Window
         foreach (var c in _state.Chunks)
         {
             if (c.Cues != null) list.AddRange(c.Cues.Select(r => new Cue { S = r.s, E = r.e, En = r.en, Ko = r.ko, Noise = r.noise }));
+            else if (c.Failed == true) for (int i = c.A; i < c.B; i++) list.Add(new Cue { S = _frags[i].S, E = _frags[i].E, En = _frags[i].Text });
             else for (int i = c.A; i < c.B; i++) list.Add(new Cue { S = _frags[i].S, E = _frags[i].E, En = _frags[i].Text, Ko = Strings.Translating, Pending = true });
         }
         double targetS = _target >= 0 && _target < _cues.Count ? _cues[_target].S : -1;
@@ -1127,7 +1159,8 @@ public partial class MainWindow : Window
                 "다시 번역", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         CancelJob();
         TransJobs.Find(_ytId)?.Cts.Cancel();
-        lock (_state) { foreach (var c in _state.Chunks) { c.Cues = null; c.Model = null; } YouTube.SaveState(_ytId, _state); }
+        // unfinished (failed or missing chunks): translate only those; finished: start over
+        if (_state.Complete) lock (_state) { foreach (var c in _state.Chunks) { c.Cues = null; c.Model = null; } YouTube.SaveState(_ytId, _state); }
         RebuildCues();
         _openClock.Restart(); _firstReported = false;
         StartJob(_ytId, _meta ?? new VideoMeta(_ytId, "", 0, ""), _frags, _state);

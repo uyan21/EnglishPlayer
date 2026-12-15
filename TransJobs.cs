@@ -33,6 +33,8 @@ public sealed class TransJob
     public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public int Percent => State.Chunks.Count == 0 ? 0 : State.Chunks.Count(c => c.Cues != null) * 100 / State.Chunks.Count;
     public int DoneChunks => State.Chunks.Count(c => c.Cues != null);
+    /// <summary>Ran to the end (not cancelled), possibly with failed chunks.</summary>
+    public bool Finished => Completion.Task.IsCompletedSuccessfully && !Cts.IsCancellationRequested;
     public string EngineText => $"{AppSettings.LabelFor(Backend)} · {Model.Short}";
 
     /// <summary>Next chunk to dispatch: the one under the playhead, then the following ones, then the earlier ones.</summary>
@@ -50,7 +52,7 @@ public sealed class TransJob
         for (int k = 0; k < n; k++)
         {
             int i = (pivot + k) % n;
-            if (ch[i].Cues == null && !InFlight.Contains(i)) return i;
+            if (ch[i].Cues == null && ch[i].Failed != true && !InFlight.Contains(i)) return i;
         }
         return -1;
     }
@@ -140,9 +142,9 @@ public static class TransJobs
         if (e != null && e.Job == j)
         {
             e.Job = null; e.Done = j.DoneChunks; e.Total = j.State.Chunks.Count;
-            e.Final = j.State.Complete ? "완료" : j.Aborted ? "오류: " + j.Status : "취소됨";
+            e.Final = j.State.Complete ? "완료" : j.Aborted ? "오류: " + j.Status : j.Finished ? $"번역 실패 {j.State.FailedCount}개" : "취소됨";
         }
-        if (!Shutdown && (j.State.Complete || j.Aborted)) BgStore.Remove(j.Id);
+        if (!Shutdown && (j.State.Complete || j.Aborted || j.Finished)) BgStore.Remove(j.Id);
         Raise(); Pump();
     }
     public static void CancelAll() { Shutdown = true; foreach (var j in All.ToList()) j.Cts.Cancel(); }
@@ -161,6 +163,7 @@ public static class TransJobs
         var st = YouTube.LoadState(id);
         if (st == null || st.Chunks.Count == 0) return null;
         if (st.Complete) return "번역 완료";
+        if (st.FailedCount > 0) return $"번역 실패 {st.FailedCount}개";
         int p = st.Chunks.Count(c => c.Cues != null) * 100 / st.Chunks.Count;
         return p == 0 ? null : $"번역 {p}%";
     }

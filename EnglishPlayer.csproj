@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>EnglishPlayer</AssemblyName>
     <RootNamespace>EnglishPlayer</RootNamespace>
-    <Version>1.1.2</Version>
+    <Version>1.1.3</Version>
     <Product>EnglishPlayer</Product>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <StartupObject>EnglishPlayer.Program</StartupObject>
