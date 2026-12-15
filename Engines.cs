@@ -51,15 +51,27 @@ public static class Engines
 
     public static EngineUsage? Cached(string be) => Usage.TryGetValue(be, out var u) ? u.u : null;
 
-    public static async Task<EngineUsage?> UsageAsync(string be, bool force = false)
+    static readonly Dictionary<string, Task<EngineUsage?>> UsageRuns = new();
+
+    /// <summary>Quota of one engine (cached 30 s; a fetch already running is shared). A failed fetch keeps the last known value.</summary>
+    public static Task<EngineUsage?> UsageAsync(string be, bool force = false)
     {
-        if (!force && Usage.TryGetValue(be, out var c) && DateTime.UtcNow - c.at < TimeSpan.FromSeconds(30)) return c.u;
+        if (!force && Usage.TryGetValue(be, out var c) && DateTime.UtcNow - c.at < TimeSpan.FromSeconds(30)) return Task.FromResult(c.u);
+        if (UsageRuns.TryGetValue(be, out var run)) return run;
+        return UsageRuns[be] = FetchUsageAsync(be);
+    }
+
+    static async Task<EngineUsage?> FetchUsageAsync(string be)
+    {
+        await Task.Yield();
         EngineUsage? u = null;
         try
         {
             u = be switch { "cli" => await ClaudeUsageAsync(), "agy" => (await FetchAgyAsync()).u, "codex" => await FetchCodexAsync(), _ => null };
         }
         catch { }
+        finally { UsageRuns.Remove(be); }
+        if (u == null && Usage.TryGetValue(be, out var old) && old.u != null) return old.u;
         Usage[be] = (DateTime.UtcNow, u);
         return u;
     }

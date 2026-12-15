@@ -187,11 +187,15 @@ public static class TransJobs
 
     public static void NoteSuccess(string backend) { if (Backoff.ContainsKey(backend) && !IsPaused(backend)) Backoff.Remove(backend); }
 
+    /// <summary>Slots kept free for the on-screen video: background jobs never take them.</summary>
+    public static int Reserved => MaxRunning <= 2 ? 1 : 2;
+    public static int BgRunning => All.Where(x => !x.Attached).Sum(x => x.InFlight.Count);
+
     public static void Pump()
     {
         var d = Disp;
         if (d != null && !d.CheckAccess()) { d.BeginInvoke(Pump); return; }
-        while (_running < MaxRunning)
+        while (true)
         {
             var (job, ci) = Choose();
             if (job == null) break;
@@ -204,12 +208,30 @@ public static class TransJobs
         Raise();
     }
 
+    static bool Dispatchable(TransJob j) => j.Ready && !j.Aborted && !j.Cts.IsCancellationRequested && !IsPaused(j.Backend);
+
+    /// <summary>The on-screen video never waits for background work: it may exceed the slot limit by the reserved amount,
+    /// and background jobs stay below (limit - reserved) while the on-screen video still has chunks to do.</summary>
     static (TransJob?, int) Choose()
     {
-        // on-screen video first; background videos share what is left fairly (fewest chunks running first, then oldest)
-        foreach (var j in All.Where(x => x.Attached).Concat(All.Where(x => !x.Attached).OrderBy(x => x.InFlight.Count)))
+        var on = All.Where(x => x.Attached).ToList();
+        int onRun = on.Sum(x => x.InFlight.Count);
+        if (_running < MaxRunning + Reserved && (_running < MaxRunning || onRun < MaxRunning))
+            foreach (var j in on)
+            {
+                if (!Dispatchable(j)) continue;
+                int ci = j.NextChunk();
+                if (ci >= 0) return (j, ci);
+            }
+        if (_running >= MaxRunning) return (null, -1);
+        bool reserve = on.Any(j => !j.Aborted && !j.Cts.IsCancellationRequested && !j.Completion.Task.IsCompleted && !IsPaused(j.Backend)
+                                   && (!j.Ready || j.InFlight.Count > 0 || j.NextChunk() >= 0));
+        int cap = reserve ? Math.Max(0, MaxRunning - Reserved) : MaxRunning;
+        if (BgRunning >= cap) return (null, -1);
+        // background videos share what is left fairly (fewest chunks running first, then oldest)
+        foreach (var j in All.Where(x => !x.Attached).OrderBy(x => x.InFlight.Count))
         {
-            if (!j.Ready || j.Aborted || j.Cts.IsCancellationRequested || IsPaused(j.Backend)) continue;
+            if (!Dispatchable(j)) continue;
             int ci = j.NextChunk();
             if (ci >= 0) return (j, ci);
         }

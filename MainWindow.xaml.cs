@@ -82,9 +82,9 @@ public partial class MainWindow : Window
             }
             _timer.Start();
             foreach (var b in BgStore.Load()) _ = AddBackgroundAsync(b.Id, b.Backend, b.Model);   // unfinished background jobs from last time
-            _ = RefreshUsageAsync(force: true);
-            _ = RefreshEnginesAsync();
-            new DispatcherTimer(TimeSpan.FromMinutes(5), DispatcherPriority.Background, (_, _) => _ = RefreshUsageAsync(force: true), Dispatcher).Start();
+            _ = RefreshUsageAsync();
+            _ = RefreshEnginesAsync(force: true);
+            new DispatcherTimer(TimeSpan.FromMinutes(5), DispatcherPriority.Background, (_, _) => _ = RefreshAllUsageAsync(force: true), Dispatcher).Start();
             _ = AutoUpdateYtDlpAsync();
             _ = CheckForUpdateAsync(force: Environment.GetEnvironmentVariable("EP_UPDATE_URL") != null);   // test feed → check now
         };
@@ -611,7 +611,7 @@ public partial class MainWindow : Window
         List<CueRec> context;
         lock (st) context = ci > 0 && st.Chunks[ci - 1].Cues is { } prev ? prev : new List<CueRec>();
         var sw = Stopwatch.StartNew();
-        Log($"[{id}] chunk {ci + 1}/{st.Chunks.Count} start ({llm.Name}) {Util.Fmt(frags[chunk.A].S)}~{Util.Fmt(frags[chunk.B - 1].E)}, in flight {job.InFlight.Count}, slots {TransJobs.Running}/{TransJobs.MaxRunning}");
+        Log($"[{id}] chunk {ci + 1}/{st.Chunks.Count} start ({llm.Name}) {Util.Fmt(frags[chunk.A].S)}~{Util.Fmt(frags[chunk.B - 1].E)}, in flight {job.InFlight.Count}, slots {TransJobs.Running}/{TransJobs.MaxRunning}, bg {TransJobs.BgRunning}{(job.Attached ? " [screen]" : "")}");
         StatusOf(job, Progress(job, llm));
         List<CueRec> cues;
         try
@@ -1096,27 +1096,34 @@ public partial class MainWindow : Window
     }
 
     // ---- remaining subscription usage (Claude Code backend only) ----
-    DateTime _usageAt = DateTime.MinValue;
-    bool _usageBusy;
-
-    async Task RefreshUsageAsync(bool force = false)
+    /// <summary>Label for the engine selected in the model box: cached value at once, then refreshed in the background.</summary>
+    Task RefreshUsageAsync(bool force = false)
     {
-        if (!_settings.ShowsUsage) { UsageText.Visibility = Visibility.Collapsed; return; }
-        if (_usageBusy || (!force && DateTime.UtcNow - _usageAt < TimeSpan.FromSeconds(30))) return;
-        _usageBusy = true; _usageAt = DateTime.UtcNow;
-        var be = _settings.Backend;
-        try
-        {
-            var u = await Engines.UsageAsync(be, force: true);
-            if (_settings.Backend != be) return;   // switched engine meanwhile
-            if (u == null) { UsageText.Visibility = Visibility.Collapsed; return; }
-            UsageText.Text = u.Text;
-            UsageText.Foreground = u.MinLeft < 5 ? Brushes.IndianRed : u.MinLeft < 20 ? Brushes.Orange : (Brush)FindResource("Dim");
-            UsageText.ToolTip = u.Tip;
-            UsageText.Visibility = Visibility.Visible;
-        }
-        finally { _usageBusy = false; }
+        ApplyUsage(_settings.Backend, Engines.Cached(_settings.Backend));
+        return FetchUsageForAsync(_settings.Backend, force);
     }
+
+    async Task FetchUsageForAsync(string be, bool force)
+    {
+        if (!_settings.ShowsUsage && be == _settings.Backend) { ApplyUsage(be, null); return; }
+        var u = await Engines.UsageAsync(be, force);
+        ApplyUsage(be, u);
+    }
+
+    void ApplyUsage(string be, EngineUsage? u)
+    {
+        if (be != _settings.Backend) return;   // another engine is selected now
+        if (!_settings.ShowsUsage || u == null) { UsageText.Visibility = Visibility.Collapsed; return; }
+        UsageText.Text = u.Text;
+        UsageText.Foreground = u.MinLeft < 5 ? Brushes.IndianRed : u.MinLeft < 20 ? Brushes.Orange : (Brush)FindResource("Dim");
+        UsageText.ToolTip = u.Text + (string.IsNullOrEmpty(u.Tip) ? "" : "\n" + u.Tip);
+        UsageText.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Quota of every installed engine, fetched in parallel, so switching the model box shows the numbers at once.</summary>
+    Task RefreshAllUsageAsync(bool force) =>
+        Task.WhenAll(Engines.Order.Where(b => b is "cli" or "agy" or "codex" && Engines.Installed(b)).Select(b => FetchUsageForAsync(b, force)));
+
     bool _fillingModels;
     /// <summary>All usable engines' models in one list: "Claude · Opus 5.5", "Antigravity · …", "Codex · …" (API only with a key).</summary>
     void FillModelBox()
@@ -1135,15 +1142,12 @@ public partial class MainWindow : Window
     /// <summary>Check which engines are signed in (async, cached) and refresh the list and each engine's quota in the tooltip.</summary>
     async Task RefreshEnginesAsync(bool force = false)
     {
+        var usage = RefreshAllUsageAsync(force);   // runs alongside the login checks
         await Engines.RefreshAllAsync(force);
         if (!ModelBox.IsDropDownOpen) FillModelBox();
-        var lines = new List<string>();
-        foreach (var be in Engines.Order.Where(b => b != "api" && Engines.Usable(b)))
-        {
-            var u = await Engines.UsageAsync(be);
-            if (u != null) lines.Add(u.Text);
-        }
-        ModelBox.ToolTip = lines.Count > 0 ? string.Join("\n", lines) : null;
+        await usage;
+        var lines = Engines.Order.Where(b => b != "api" && Engines.Usable(b)).Select(b => Engines.Cached(b)?.Text).Where(t => t != null);
+        ModelBox.ToolTip = lines.Any() ? string.Join("\n", lines) : null;
     }
     void ModelBox_DropDownOpened(object? s, EventArgs e) => _ = RefreshEnginesAsync();
     void ModelBox_DropDownClosed(object? s, EventArgs e) => FillModelBox();
