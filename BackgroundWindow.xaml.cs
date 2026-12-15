@@ -90,6 +90,12 @@ public partial class BackgroundWindow : Window
     }
 
     void Add_Click(object s, RoutedEventArgs e) => Add();
+    void Close_Click(object s, RoutedEventArgs e) => Close();
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) { Close(); e.Handled = true; return; }
+        base.OnPreviewKeyDown(e);
+    }
     void LinkBox_PreviewKeyDown(object s, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) { Add(); e.Handled = true; }

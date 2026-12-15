@@ -13,7 +13,7 @@
     </DockPanel>
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
       <Button Content="완료 지우기" Click="ClearDone_Click" Padding="16,7" Margin="0,0,6,0"/>
-      <Button Content="닫기" IsCancel="True" Padding="16,7" Margin="0"/>
+      <Button Content="닫기" Click="Close_Click" Padding="16,7" Margin="0"/>
     </StackPanel>
     <ListBox x:Name="Rows" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" HorizontalContentAlignment="Stretch"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled" Focusable="False">
