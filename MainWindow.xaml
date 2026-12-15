@@ -43,6 +43,8 @@
       <!-- status + resume notice -->
       <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
         <Button x:Name="BRetry" DockPanel.Dock="Right" Content="다시 시도" Click="Retry_Click" Visibility="Collapsed" Padding="10,2" Margin="6,0,0,0"/>
+        <TextBlock x:Name="UsageText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource Dim}" FontSize="13"
+                 Margin="10,0,0,0" Visibility="Collapsed"/>
         <TextBlock VerticalAlignment="Center" x:Name="StatusText" Foreground="{StaticResource Dim}" FontSize="13"
                  TextTrimming="CharacterEllipsis"/>
       </DockPanel>

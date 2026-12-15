@@ -68,7 +68,7 @@ public static class ClaudeAuth
 {
     public enum State { LoggedIn, LoggedOut, NotInstalled, Unknown }
 
-    static Dictionary<string, string?> Env()
+    internal static Dictionary<string, string?> Env()
     {
         var env = new Dictionary<string, string?> { ["ANTHROPIC_API_KEY"] = null };
         // test hook: point the status check at an empty config dir to simulate "logged out" without touching the real login
@@ -113,7 +113,7 @@ public static class ClaudeAuth
         System.Diagnostics.Process.Start(psi);
     }
 
-    static (string exe, List<string> args) Cmd(string claude, List<string> args)
+    internal static (string exe, List<string> args) Cmd(string claude, List<string> args)
     {
         if (claude.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)) { args.InsertRange(0, ["/c", claude]); return ("cmd.exe", args); }
         return (claude, args);

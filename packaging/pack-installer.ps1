@@ -1,5 +1,5 @@
 # Builds the Velopack installer + update feed from the portable folder made by build-release.ps1.
-#   powershell -ExecutionPolicy Bypass -File packaging\pack-installer.ps1 -Version 1.1.0 [-ReleaseNotes notes.md] [-OutRoot release]
+#   powershell -ExecutionPolicy Bypass -File packaging\pack-installer.ps1 -Version 1.1.1 [-ReleaseNotes notes.md] [-OutRoot release]
 # Output (in <OutRoot>\installer):
 #   EnglishPlayer-Setup.exe, EnglishPlayerApp-<ver>-full.nupkg (+delta), releases.win.json, assets.win.json, RELEASES
 # Requires the vpk tool: dotnet tool install -g vpk

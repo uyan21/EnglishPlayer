@@ -78,6 +78,8 @@ public partial class MainWindow : Window
                 else if (YouTube.ParseId(args[1]) != null) _ = OpenYouTubeAsync(args[1]);
             }
             _timer.Start();
+            _ = RefreshUsageAsync(force: true);
+            new DispatcherTimer(TimeSpan.FromMinutes(5), DispatcherPriority.Background, (_, _) => _ = RefreshUsageAsync(force: true), Dispatcher).Start();
             _ = CheckForUpdateAsync(force: Environment.GetEnvironmentVariable("EP_UPDATE_URL") != null);   // test feed → check now
         };
         Title = BaseTitle;
@@ -512,6 +514,7 @@ public partial class MainWindow : Window
                 YouTube.SaveState(id, st);   // persist every finished chunk
                 Log($"chunk {ci + 1}/{st.Chunks.Count} done in {sw.Elapsed.TotalSeconds:F1}s, {cues.Count} cues, t+{_openClock.Elapsed.TotalSeconds:F1}s since open");
                 RebuildCues();
+                _ = RefreshUsageAsync();
                 if (!firstReported) { firstReported = true; Log($"first playable subtitles at t+{_openClock.Elapsed.TotalSeconds:F1}s"); }
                 StartIfWaiting();
             }
@@ -813,7 +816,34 @@ public partial class MainWindow : Window
             _settings = AppSettings.Load();
             ModelBox.SelectedItem = _settings.ModelOption;
             ShowYtLogin(_settings.YouTubeSignedIn);
+            _ = RefreshUsageAsync(force: true);
         }
+    }
+
+    // ---- remaining subscription usage (Claude Code backend only) ----
+    DateTime _usageAt = DateTime.MinValue;
+    bool _usageBusy;
+
+    async Task RefreshUsageAsync(bool force = false)
+    {
+        if (_settings.Backend == "api") { UsageText.Visibility = Visibility.Collapsed; return; }
+        if (_usageBusy || (!force && DateTime.UtcNow - _usageAt < TimeSpan.FromSeconds(30))) return;
+        _usageBusy = true; _usageAt = DateTime.UtcNow;
+        try
+        {
+            var u = await UsageInfo.FetchAsync();
+            if (_settings.Backend == "api") u = null;
+            if (u == null) { UsageText.Visibility = Visibility.Collapsed; return; }
+            UsageText.Text = $"세션 {u.SessionLeft}% · 주간 {u.WeekLeft}% 남음";
+            UsageText.Foreground = u.SessionLeft < 5 ? Brushes.IndianRed : u.SessionLeft < 20 ? Brushes.Orange : (Brush)FindResource("Dim");
+            UsageText.ToolTip = string.Join("\n", new[]
+            {
+                u.SessionReset != null ? "세션 초기화 " + u.SessionReset : null,
+                u.WeekReset != null ? "주간 초기화 " + u.WeekReset : null,
+            }.Where(x => x != null)) is { Length: > 0 } t ? t : null;
+            UsageText.Visibility = Visibility.Visible;
+        }
+        finally { _usageBusy = false; }
     }
     void ModelBox_SelectionChanged(object s, SelectionChangedEventArgs e)
     {
