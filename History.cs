@@ -22,6 +22,8 @@ public sealed class HistoryEntry
     [JsonIgnore] public double Percent => Duration > 0 ? Math.Min(100, MaxPos / Duration * 100) : 0;
     [JsonIgnore] public string ProgressText => Duration > 0 ? $"{Util.Fmt(LastPos)} / {Util.Fmt(Duration)} ({Percent:0}%)" : Util.Fmt(LastPos);
     [JsonIgnore] public string WhenText => LastWatched.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    [JsonIgnore] public string TransText { get; set; } = "";
+    [JsonIgnore] public string TransSep => TransText.Length > 0 ? "  ·  " : "";
     [JsonIgnore] public string KindText => Kind == "youtube" ? "유튜브" : "파일";
 }
 
@@ -111,6 +113,25 @@ public static class ClaudeAuth
             : new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = true, ArgumentList = { "/k", cmdLine } };
         psi.WorkingDirectory = Util.Dir(Util.LocalData, "work");
         System.Diagnostics.Process.Start(psi);
+    }
+
+    /// <summary>One-line status for the other subscription CLIs. Credentials are never read; Codex answers `login status`,
+    /// Antigravity has no free status command, so only its presence is known (a real failure shows up on the first call).</summary>
+    public static async Task<(State state, string detail)> CheckOtherAsync(string backend, CancellationToken ct = default)
+    {
+        try
+        {
+            if (backend == "agy")
+                return AgyBackend.FindAgy() == null ? (State.NotInstalled, "") : (State.Unknown, "설치됨");
+            var codex = CodexBackend.FindCodex();
+            if (codex == null) return (State.NotInstalled, "");
+            var (exe, args) = Cmd(codex, ["login", "status"]);
+            var r = await Proc.RunAsync(exe, args, workDir: Util.Dir(Util.LocalData, "work"), timeout: TimeSpan.FromSeconds(30), ct: ct);
+            var text = (r.Out + " " + r.Err).Trim();
+            if (r.Code == 0 && text.StartsWith("Logged in", StringComparison.OrdinalIgnoreCase)) return (State.LoggedIn, text);
+            return (State.LoggedOut, text);
+        }
+        catch (Exception ex) { return (State.Unknown, ex.Message); }
     }
 
     internal static (string exe, List<string> args) Cmd(string claude, List<string> args)

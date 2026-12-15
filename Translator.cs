@@ -16,11 +16,42 @@ public interface ILlmBackend
     Task<LlmReply> CompleteAsync(string system, string user, CancellationToken ct);
 }
 
-/// <summary>Claude Code CLI in headless mode (`claude -p`), using the user's own subscription login.</summary>
-public sealed class ClaudeCliBackend(ModelOption model) : ILlmBackend
+/// <summary>Common shape of the subscription CLIs (Claude Code, Antigravity agy, Codex): find the executable,
+/// run it hidden from a neutral directory with one prompt, read the reply.</summary>
+public abstract class CliBackend(ModelOption model) : ILlmBackend
 {
-    public string Name => $"Claude Code · {model.Short}";
-    public int ChunkSize => 400;   // few, large calls
+    protected ModelOption Model => model;
+    public abstract string Name { get; }
+    public virtual int ChunkSize => 400;
+
+    protected abstract string? Find();
+    protected abstract string NotFoundMessage { get; }
+    /// <summary>Arguments, optional stdin, and an optional temp file the CLI writes its answer to.</summary>
+    protected abstract (List<string> args, string? stdin, string? outFile) Build(string system, string user);
+    protected abstract LlmReply Parse(Proc.Result r, string? outFile);
+    protected virtual IDictionary<string, string?>? Env => null;
+
+    public async Task<LlmReply> CompleteAsync(string system, string user, CancellationToken ct)
+    {
+        var exe0 = Find() ?? throw new Exception(NotFoundMessage);
+        var (args, stdin, outFile) = Build(system, user);
+        var (exe, full) = ClaudeAuth.Cmd(exe0, args);
+        try
+        {
+            var r = await Proc.RunAsync(exe, full, stdin: stdin, workDir: Util.Dir(Util.LocalData, "work"),
+                timeout: TimeSpan.FromMinutes(15), env: Env, ct: ct);
+            return Parse(r, outFile);
+        }
+        finally { if (outFile != null) try { File.Delete(outFile); } catch { } }
+    }
+
+    protected static string Trim(string s) => s.Length > 300 ? s[..300] + "…" : s.Trim();
+}
+
+/// <summary>Claude Code CLI in headless mode (`claude -p`), using the user's own subscription login.</summary>
+public sealed class ClaudeCliBackend(ModelOption model) : CliBackend(model)
+{
+    public override string Name => $"Claude Code · {Model.Short}";
 
     public static string? FindClaude()
     {
@@ -32,26 +63,23 @@ public sealed class ClaudeCliBackend(ModelOption model) : ILlmBackend
         return File.Exists(npm) ? npm : Util.FindOnPath("claude.cmd");
     }
 
-    public async Task<LlmReply> CompleteAsync(string system, string user, CancellationToken ct)
+    protected override string? Find() => FindClaude();
+    protected override string NotFoundMessage => "Claude Code(claude)를 찾지 못했어요";
+    protected override IDictionary<string, string?>? Env { get; } = new Dictionary<string, string?> { ["ANTHROPIC_API_KEY"] = null };  // force the subscription login
+
+    protected override (List<string>, string?, string?) Build(string system, string user) => (new List<string>
     {
-        var claude = FindClaude() ?? throw new Exception("Claude Code(claude)를 찾지 못했어요");
-        var args = new List<string>
-        {
-            "-p", "--output-format", "json",
-            "--model", model.CliName,
-            "--tools", "",                       // no tools at all
-            "--no-session-persistence",          // no session files left behind
-            "--strict-mcp-config",               // no --mcp-config given => no MCP servers start
-            "--setting-sources", "",             // skip user/project/local settings (hooks, plugins, CLAUDE.md)
-            "--system-prompt", system,           // replaces Claude Code's default system prompt
-        };
-        string exe = claude;
-        if (claude.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)) { args.InsertRange(0, ["/c", claude]); exe = "cmd.exe"; }
+        "-p", "--output-format", "json",
+        "--model", Model.CliName,
+        "--tools", "",                       // no tools at all
+        "--no-session-persistence",          // no session files left behind
+        "--strict-mcp-config",               // no --mcp-config given => no MCP servers start
+        "--setting-sources", "",             // skip user/project/local settings (hooks, plugins, CLAUDE.md)
+        "--system-prompt", system,           // replaces Claude Code's default system prompt
+    }, user, null);
 
-        var env = new Dictionary<string, string?> { ["ANTHROPIC_API_KEY"] = null };  // force the subscription login
-        var work = Util.Dir(Util.LocalData, "work");
-        var r = await Proc.RunAsync(exe, args, stdin: user, workDir: work, timeout: TimeSpan.FromMinutes(15), env: env, ct: ct);
-
+    protected override LlmReply Parse(Proc.Result r, string? outFile)
+    {
         JsonNode? j = null;
         try { j = JsonNode.Parse(r.Out); } catch { }
         if (j == null)
@@ -64,8 +92,85 @@ public sealed class ClaudeCliBackend(ModelOption model) : ILlmBackend
             $"in {u["input_tokens"]} + cache_write {u["cache_creation_input_tokens"]} + cache_read {u["cache_read_input_tokens"]}, out {u["output_tokens"]}, {j["duration_ms"]}ms";
         return new LlmReply(j["result"]?.ToString() ?? "", note);
     }
+}
 
-    static string Trim(string s) => s.Length > 300 ? s[..300] + "…" : s.Trim();
+/// <summary>Google Antigravity CLI (`agy -p`), the user's own Google login. No tool permissions are granted.</summary>
+public sealed class AgyBackend(ModelOption model) : CliBackend(model)
+{
+    public override string Name => $"Antigravity · {Model.Short}";
+    public override int ChunkSize => 150;   // the prompt travels on the command line
+
+    public static string? FindAgy()
+    {
+        var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin", "agy.exe");
+        return File.Exists(local) ? local : Util.FindOnPath("agy.exe");
+    }
+
+    protected override string? Find() => FindAgy();
+    protected override string NotFoundMessage => "Antigravity(agy)를 찾지 못했어요";
+
+    protected override (List<string>, string?, string?) Build(string system, string user)
+    {
+        var prompt = system + "\n\n" + user;
+        if (prompt.Length > 28000) throw new MaxTokensException();   // command-line limit: the translator splits the range
+        return (new List<string>
+        {
+            "--model", Model.CliName, "--output-format", "json", "--disable-slash-commands",
+            "-p=" + prompt,
+        }, null, null);
+    }
+
+    protected override LlmReply Parse(Proc.Result r, string? outFile)
+    {
+        JsonNode? j = null;
+        try { j = JsonNode.Parse(r.Out); } catch { }
+        if (j == null)
+            throw new Exception($"Antigravity 응답을 읽지 못했어요 (exit {r.Code}): " + Trim(r.Err.Length > 0 ? r.Err : r.Out));
+        if (!string.Equals(j["status"]?.ToString(), "SUCCESS", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Antigravity 오류: " + Trim(j["error"]?.ToString() ?? r.Out));
+        var u = j["usage"];
+        return new LlmReply(j["response"]?.ToString() ?? "",
+            $"in {u?["input_tokens"]}, out {u?["output_tokens"]}, {j["duration_seconds"]}s");
+    }
+}
+
+/// <summary>OpenAI Codex CLI (`codex exec`), the user's own ChatGPT login. Read-only sandbox, nothing persisted.</summary>
+public sealed class CodexBackend(ModelOption model) : CliBackend(model)
+{
+    public override string Name => $"Codex · {Model.Short}";
+
+    public static string? FindCodex()
+    {
+        var npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "codex.cmd");
+        if (File.Exists(npm)) return npm;
+        return Util.FindOnPath("codex.exe") ?? Util.FindOnPath("codex.cmd");
+    }
+
+    protected override string? Find() => FindCodex();
+    protected override string NotFoundMessage => "Codex(codex)를 찾지 못했어요";
+    protected override IDictionary<string, string?>? Env { get; } = new Dictionary<string, string?> { ["OPENAI_API_KEY"] = null, ["CODEX_API_KEY"] = null };
+
+    protected override (List<string>, string?, string?) Build(string system, string user)
+    {
+        var outFile = Path.Combine(Path.GetTempPath(), "ep_codex_" + Guid.NewGuid().ToString("N") + ".txt");
+        return (new List<string>
+        {
+            "exec", "-m", Model.CliName, "--skip-git-repo-check", "-s", "read-only", "--ephemeral",
+            "--ignore-user-config", "--output-last-message", outFile, "-",
+        }, system + "\n\n" + user, outFile);
+    }
+
+    protected override LlmReply Parse(Proc.Result r, string? outFile)
+    {
+        string text = "";
+        try { if (outFile != null && File.Exists(outFile)) text = File.ReadAllText(outFile, Encoding.UTF8); } catch { }
+        if (text.Length == 0)
+        {
+            var err = r.Err.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("ERROR", StringComparison.Ordinal)).LastOrDefault() ?? r.Err;
+            throw new Exception($"Codex 오류 (exit {r.Code}): " + Trim(err));
+        }
+        return new LlmReply(text, "");
+    }
 }
 
 /// <summary>Claude Messages API via the official C# SDK, with an API key the user entered.</summary>

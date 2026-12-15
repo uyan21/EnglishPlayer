@@ -21,16 +21,44 @@ public sealed class AppSettings
         new("fable", "claude-fable-5-2", "claude-fable-5-2", "Fable 5.2", "Fable 5.2"),
     ];
 
-    /// <summary>"cli" = Claude Code (subscription, `claude -p`), "api" = Messages API with an API key.</summary>
+    // Antigravity (`agy models`) and Codex (`codex debug models`, listed ones) — the CLI's own default may not be available on every account
+    public static readonly ModelOption[] AgyModels =
+    [
+        new("gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium", "", "Gemini 4 Hydrogen (Medium)", "Gemini 4 H·Medium"),
+        new("gemini-4-hydrogen-high", "gemini-4-hydrogen-high", "", "Gemini 4 Hydrogen (High)", "Gemini 4 H·High"),
+        new("gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-xhigh", "", "Gemini 4 Hydrogen (XHigh)", "Gemini 4 H·XHigh"),
+        new("gemini-4-hydrogen-low", "gemini-4-hydrogen-low", "", "Gemini 4 Hydrogen (Low)", "Gemini 4 H·Low"),
+    ];
+    public static readonly ModelOption[] CodexModels =
+    [
+        new("gpt-5.6-luna", "gpt-5.6-luna", "", "GPT-5.6 Luna", "GPT-5.6 Luna"),
+        new("gpt-6-luna", "gpt-6-luna", "", "GPT-6 Luna", "GPT-6 Luna"),
+    ];
+
+    /// <summary>"cli" = Claude Code (subscription), "api" = Claude Messages API (API key), "agy" = Google Antigravity CLI, "codex" = OpenAI Codex CLI.</summary>
     public string Backend { get; set; } = "cli";
     public string Model { get; set; } = "opus";
+    public string AgyModel { get; set; } = "gemini-4-hydrogen-medium";
+    public string CodexModel { get; set; } = "gpt-5.6-luna";
+
+    public static ModelOption[] ModelsFor(string backend) => backend switch { "agy" => AgyModels, "codex" => CodexModels, _ => Models };
+    [JsonIgnore] public string CurrentModelKey
+    {
+        get => Backend switch { "agy" => AgyModel, "codex" => CodexModel, _ => Model };
+        set { switch (Backend) { case "agy": AgyModel = value; break; case "codex": CodexModel = value; break; default: Model = value; break; } }
+    }
+    /// <summary>Claude Code is the only backend with a subscription usage meter.</summary>
+    [JsonIgnore] public bool ShowsUsage => Backend == "cli";
     public bool CheckUpdates { get; set; } = true;
+    /// <summary>How many translation jobs may run at the same time (1–8).</summary>
+    public int MaxConcurrent { get; set; } = 3;
     public DateTime LastUpdateCheck { get; set; }
     /// <summary>Last known YouTube sign-in state of the app's WebView2 profile (display only; the cookies are the truth).</summary>
     public bool YouTubeSignedIn { get; set; }
 
-    [JsonIgnore] public ModelOption ModelOption => Models.FirstOrDefault(m => m.Key == Model) ?? Models[2];
-    [JsonIgnore] public string BackendLabel => Backend == "api" ? "API" : "Claude Code";
+    [JsonIgnore] public ModelOption ModelOption => ModelsFor(Backend).FirstOrDefault(m => m.Key == CurrentModelKey) ?? (Backend is "agy" or "codex" ? ModelsFor(Backend)[0] : Models[2]);
+    public static string LabelFor(string backend) => backend switch { "api" => "API", "agy" => "Antigravity", "codex" => "Codex", _ => "Claude Code" };
+    [JsonIgnore] public string BackendLabel => LabelFor(Backend);
 
     static string FilePath => Path.Combine(Util.AppData, "settings.json");
     static string KeyPath => Path.Combine(Util.AppData, "apikey.bin");

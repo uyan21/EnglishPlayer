@@ -12,18 +12,25 @@
   </Window.Resources>
   <StackPanel Margin="22,14,22,18">
     <TextBlock Style="{StaticResource Head}" Margin="0,0,0,4" Text="번역 방식"/>
-    <RadioButton x:Name="RCli" GroupName="b" Content="Claude Code (구독)"/>
-    <RadioButton x:Name="RApi" GroupName="b" Content="Claude API (API 키)"/>
+    <RadioButton x:Name="RCli" GroupName="b" Content="Claude Code (구독)" Checked="Backend_Changed"/>
+    <RadioButton x:Name="RApi" GroupName="b" Content="Claude API (API 키)" Checked="Backend_Changed"/>
+    <RadioButton x:Name="RAgy" GroupName="b" Content="Antigravity (Google 구독)" Checked="Backend_Changed"/>
+    <RadioButton x:Name="RCodex" GroupName="b" Content="Codex (ChatGPT 구독)" Checked="Backend_Changed"/>
 
     <TextBlock Style="{StaticResource Head}" Text="번역 모델"/>
     <ComboBox x:Name="ModelBox" FontSize="13" Padding="6,4">
       <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" Foreground="#111" FontSize="13"/></DataTemplate></ComboBox.ItemTemplate>
     </ComboBox>
 
-    <TextBlock Style="{StaticResource Head}" Text="Claude Code 로그인"/>
+    <DockPanel Margin="0,14,0,0">
+      <ComboBox x:Name="ConcBox" DockPanel.Dock="Right" Width="64" FontSize="13" Padding="6,3"/>
+      <TextBlock Text="동시 번역 수" VerticalAlignment="Center"/>
+    </DockPanel>
+
+    <TextBlock x:Name="LoginHead" Style="{StaticResource Head}" Text="Claude Code 로그인"/>
     <DockPanel>
-      <Button DockPanel.Dock="Right" Content="로그인…" Click="Login_Click" Margin="6,0,0,0"/>
-      <Button DockPanel.Dock="Right" Content="로그인 상태 확인" Click="CheckLogin_Click" Margin="6,0,0,0"/>
+      <Button x:Name="BLogin" DockPanel.Dock="Right" Content="로그인…" Click="Login_Click" Margin="6,0,0,0"/>
+      <Button x:Name="BCheckLogin" DockPanel.Dock="Right" Content="로그인 상태 확인" Click="CheckLogin_Click" Margin="6,0,0,0"/>
       <TextBlock x:Name="LoginText" VerticalAlignment="Center" Text="—" TextWrapping="Wrap"/>
     </DockPanel>
 

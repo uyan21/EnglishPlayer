@@ -66,8 +66,9 @@ public partial class MainWindow : Window
         _timer.Tick += (_, _) => Tick();
         SetOn(BEn, true); SetOn(BKo, true);
 
-        ModelBox.ItemsSource = AppSettings.Models;
-        ModelBox.SelectedItem = _settings.ModelOption;
+        FillModelBox();
+        TransJobs.SetMax(_settings.MaxConcurrent);
+        TransJobs.Changed += () => Dispatcher.Invoke(UpdateBgCount);
 
         Loaded += (_, _) =>
         {
@@ -155,7 +156,9 @@ public partial class MainWindow : Window
         NoticeBar.Visibility = Visibility.Collapsed;
         BRetry.Visibility = Visibility.Collapsed;
         BRetranslate.IsEnabled = false;
+        if (TransJobs.Find(_ytId) is { } cur) cur.Attached = false;   // keeps translating in the background
         _ytId = null; _meta = null; _frags = null; _state = null;
+        UpdateBgCount();
         if (_slow) { _slow = false; SetOn(BSlow, false); }
     }
 
@@ -267,6 +270,22 @@ public partial class MainWindow : Window
         try { await _yt.LoadAsync(id, Math.Max(0, _resumeAt)); }
         catch (Exception ex) { SetStatus("유튜브 플레이어를 열지 못했어요: " + ex.Message); return; }
 
+        if (TransJobs.Find(id) is { } running)   // translation still going in the background: re-attach, no second job
+        {
+            running.Attached = true;
+            _meta = running.Meta; _frags = running.Frags; _state = running.State;
+            _hist.Title = running.Meta.Title;
+            if (running.Meta.Duration > 0) _hist.Duration = running.Meta.Duration;
+            Title = $"{BaseTitle} — {running.Meta.Title}";
+            SaveHistory(force: true);
+            BRetranslate.IsEnabled = true;
+            RebuildCues();
+            SetStatus(running.Status);
+            StartIfWaiting();
+            UpdateBgCount();
+            return;
+        }
+
         var cts = _jobCts = new CancellationTokenSource();
         try
         {
@@ -288,7 +307,8 @@ public partial class MainWindow : Window
             Log($"open {id} \"{meta.Title}\" source={meta.CaptionSource} frags={frags.Count} chunks={st.Chunks.Count} done={st.Chunks.Count(c => c.Cues != null)} captionsReady={_openClock.Elapsed.TotalSeconds:F1}s");
 
             if (st.Complete) { SetStatus($"저장된 번역 사용 ({HeaderModel()})"); StartIfWaiting(); }
-            else await RunTranslationAsync(cts.Token);
+            else StartJob(id, meta, frags, st);
+            UpdateBgCount();
         }
         catch (OperationCanceledException) { }
         catch (NotEnglishException ex)
@@ -445,22 +465,34 @@ public partial class MainWindow : Window
         _jobCts = null;
     }
 
-    ILlmBackend? MakeBackend(out string? problem)
+    ILlmBackend? MakeBackend(string backend, ModelOption model, out string? problem)
     {
         problem = null;
-        var model = _settings.ModelOption;
-        if (_settings.Backend == "api")
+        if (backend == "api")
         {
             var key = AppSettings.LoadApiKey();
             if (key == null) { problem = "API 키가 없어요"; return null; }
             return new ClaudeApiBackend(model, key);
         }
-        return new ClaudeCliBackend(model);
+        return backend switch
+        {
+            "agy" => new AgyBackend(model),
+            "codex" => new CodexBackend(model),
+            _ => new ClaudeCliBackend(model),
+        };
     }
 
-    async Task<bool> EnsureClaudeLoginAsync(CancellationToken ct)
+    async Task<bool> EnsureClaudeLoginAsync(CancellationToken ct, string backend)
     {
-        if (_settings.Backend == "api") return true;
+        if (backend == "api") return true;
+        if (backend is "agy" or "codex")
+        {
+            var (os, od) = await ClaudeAuth.CheckOtherAsync(backend, ct);
+            string name = AppSettings.LabelFor(backend), cmd = backend;
+            if (os == ClaudeAuth.State.NotInstalled) { SetStatus($"{name} CLI({cmd})를 찾지 못했어요"); return false; }
+            if (os == ClaudeAuth.State.LoggedOut) { SetStatus($"{name} 로그인이 필요해요 (터미널에서 {cmd} login)", od); return false; }
+            return true;
+        }
         var (st, _) = await ClaudeAuth.CheckAsync(ct);
         if (st == ClaudeAuth.State.LoggedIn) return true;
         if (st == ClaudeAuth.State.NotInstalled)
@@ -475,67 +507,102 @@ public partial class MainWindow : Window
         return dlg.ShowDialog() == true;
     }
 
-    async Task RunTranslationAsync(CancellationToken ct)
+    /// <summary>Start translating the video on screen as a background job that outlives it.</summary>
+    void StartJob(string id, VideoMeta meta, List<Fragment> frags, TranslationState st)
     {
-        if (_state == null || _frags == null || _ytId == null) return;
-        var id = _ytId; var st = _state; var frags = _frags; var title = _meta?.Title ?? "";
+        var job = new TransJob
+        {
+            Id = id, Title = meta.Title, Meta = meta, Frags = frags, State = st,
+            Backend = _settings.Backend, Model = _settings.ModelOption, Attached = true,
+        };
+        TransJobs.Register(job);
+        _ = RunJobAsync(job);
+    }
+
+    async Task RunJobAsync(TransJob job)
+    {
+        var ct = job.Cts.Token; var id = job.Id; var st = job.State; var frags = job.Frags;
+        bool Cur() => _ytId == id;
+        void Status(string s, string? detail = null) { job.Status = s; if (Cur()) SetStatus(s, detail); TransJobs.Raise(); }
+        bool acquired = false;
         try
         {
-            if (!await EnsureClaudeLoginAsync(ct)) { SetStatus("로그인하지 않아 번역을 멈췄어요"); return; }
+            if (!await EnsureClaudeLoginAsync(ct, job.Backend)) { Status("로그인하지 않아 번역을 멈췄어요"); return; }
+            Status("번역 대기");
+            acquired = await TransJobs.AcquireAsync(job, ct);
+            if (!acquired) return;
             bool firstReported = st.Chunks.Any(c => c.Cues != null);
             while (!ct.IsCancellationRequested)
             {
-                // next chunk: the one under the playhead if it isn't done, otherwise the first undone one
-                int pos = st.Chunks.FindIndex(c => c.Cues == null && frags[c.A].S - 2 <= (_media?.Position ?? 0) && (_media?.Position ?? 0) < frags[c.B - 1].E + 2);
+                // next chunk: for the video on screen the one under the playhead if it isn't done, otherwise the first undone one (resumes after a restart)
+                double ph = Cur() ? (_media?.Position ?? 0) : -1;
+                int pos = ph < 0 ? -1 : st.Chunks.FindIndex(c => c.Cues == null && frags[c.A].S - 2 <= ph && ph < frags[c.B - 1].E + 2);
                 int ci = pos >= 0 ? pos : st.Chunks.FindIndex(c => c.Cues == null);
                 if (ci < 0) break;
-                var llm = MakeBackend(out var problem);
-                if (llm == null) { SetStatus(problem!); return; }
+                var llm = MakeBackend(job.Backend, job.Model, out var problem);
+                if (llm == null) { Status(problem!); return; }
                 int doneCount = st.Chunks.Count(c => c.Cues != null);
-                SetStatus($"번역 중 ({llm.Name}) {doneCount + 1}/{st.Chunks.Count} · {Util.Fmt(frags[st.Chunks[ci].A].S)}~{Util.Fmt(frags[st.Chunks[ci].B - 1].E)}");
+                Status($"번역 중 ({llm.Name}) {doneCount + 1}/{st.Chunks.Count} · {Util.Fmt(frags[st.Chunks[ci].A].S)}~{Util.Fmt(frags[st.Chunks[ci].B - 1].E)}");
                 var context = ci > 0 && st.Chunks[ci - 1].Cues is { } prev ? prev : new List<CueRec>();
                 List<CueRec> cues;
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    cues = await SubtitleTranslator.TranslateRangeAsync(title, frags, st.Chunks[ci].A, st.Chunks[ci].B, context, llm, Log, ct);
+                    cues = await SubtitleTranslator.TranslateRangeAsync(job.Title, frags, st.Chunks[ci].A, st.Chunks[ci].B, context, llm, Log, ct);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception ex) when (_settings.Backend != "api" && ClaudeAuth.LooksLikeAuthError(ex.Message))
+                catch (Exception ex) when (job.Backend != "api" && ClaudeAuth.LooksLikeAuthError(ex.Message))
                 {
                     Log("auth error: " + ex.Message);
-                    if (!await EnsureClaudeLoginAsync(ct)) { SetStatus("로그인하지 않아 번역을 멈췄어요."); return; }
+                    if (job.Backend is "agy" or "codex") { Status($"{AppSettings.LabelFor(job.Backend)} 로그인이 필요해요 (터미널에서 {job.Backend} login)", ex.Message); return; }
+                    if (!await EnsureClaudeLoginAsync(ct, job.Backend)) { Status("로그인하지 않아 번역을 멈췄어요."); return; }
                     continue;
                 }
-                if (ct.IsCancellationRequested || _ytId != id) return;
+                if (ct.IsCancellationRequested) return;
                 st.Chunks[ci].Cues = cues;
                 st.Chunks[ci].Model = llm.Name;
-                st.Model = _settings.ModelOption.Short; st.Backend = _settings.BackendLabel;
-                YouTube.SaveState(id, st);   // persist every finished chunk
-                Log($"chunk {ci + 1}/{st.Chunks.Count} done in {sw.Elapsed.TotalSeconds:F1}s, {cues.Count} cues, t+{_openClock.Elapsed.TotalSeconds:F1}s since open");
-                RebuildCues();
+                st.Model = job.Model.Short; st.Backend = AppSettings.LabelFor(job.Backend);
+                YouTube.SaveState(id, st);   // persist every finished chunk, whether or not the video is on screen
+                Log($"[{id}] chunk {ci + 1}/{st.Chunks.Count} done in {sw.Elapsed.TotalSeconds:F1}s, {cues.Count} cues");
+                if (Cur())
+                {
+                    RebuildCues();
+                    if (!firstReported) { firstReported = true; Log($"first playable subtitles at t+{_openClock.Elapsed.TotalSeconds:F1}s"); }
+                    StartIfWaiting();
+                }
                 _ = RefreshUsageAsync();
-                if (!firstReported) { firstReported = true; Log($"first playable subtitles at t+{_openClock.Elapsed.TotalSeconds:F1}s"); }
-                StartIfWaiting();
+                TransJobs.Raise();
             }
             if (st.Complete)
             {
-                SetStatus($"번역 완료 ({HeaderModel()}) · {Util.Fmt(_openClock.Elapsed.TotalSeconds)} 걸림");
-                Log($"all chunks done at t+{_openClock.Elapsed.TotalSeconds:F1}s");
+                Status($"번역 완료 ({HeaderModel(st)}) · {Util.Fmt(_openClock.Elapsed.TotalSeconds)} 걸림");
+                Log($"[{id}] all chunks done");
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            SetStatus("번역 실패: " + ex.Message + " (영어 자막은 그대로 볼 수 있어요)");
+            Status("번역 실패: " + ex.Message + " (영어 자막은 그대로 볼 수 있어요)");
             Log("translate failed: " + ex);
+        }
+        finally
+        {
+            if (acquired) TransJobs.Release();
+            TransJobs.Unregister(job);
         }
     }
 
-    string HeaderModel()
+    void UpdateBgCount()
     {
-        if (_state == null) return "";
-        var models = _state.Chunks.Where(c => c.Model != null).Select(c => c.Model!).Distinct().ToList();
+        int n = TransJobs.CountOther(_ytId);
+        BgText.Text = n > 0 ? $"백그라운드 번역 {n}" : "";
+        BgText.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    string HeaderModel() => _state == null ? "" : HeaderModel(_state);
+    static string HeaderModel(TranslationState st)
+    {
+        var models = st.Chunks.Where(c => c.Model != null).Select(c => c.Model!).Distinct().ToList();
         return models.Count switch { 0 => "", 1 => models[0], _ => models[^1] + " 외" };
     }
 
@@ -814,7 +881,8 @@ public partial class MainWindow : Window
         if (w.ShowDialog() == true)
         {
             _settings = AppSettings.Load();
-            ModelBox.SelectedItem = _settings.ModelOption;
+            FillModelBox();
+            TransJobs.SetMax(_settings.MaxConcurrent);
             ShowYtLogin(_settings.YouTubeSignedIn);
             _ = RefreshUsageAsync(force: true);
         }
@@ -826,13 +894,13 @@ public partial class MainWindow : Window
 
     async Task RefreshUsageAsync(bool force = false)
     {
-        if (_settings.Backend == "api") { UsageText.Visibility = Visibility.Collapsed; return; }
+        if (!_settings.ShowsUsage) { UsageText.Visibility = Visibility.Collapsed; return; }
         if (_usageBusy || (!force && DateTime.UtcNow - _usageAt < TimeSpan.FromSeconds(30))) return;
         _usageBusy = true; _usageAt = DateTime.UtcNow;
         try
         {
             var u = await UsageInfo.FetchAsync();
-            if (_settings.Backend == "api") u = null;
+            if (!_settings.ShowsUsage) u = null;
             if (u == null) { UsageText.Visibility = Visibility.Collapsed; return; }
             UsageText.Text = $"세션 {u.SessionLeft}% · 주간 {u.WeekLeft}% 남음";
             UsageText.Foreground = u.SessionLeft < 5 ? Brushes.IndianRed : u.SessionLeft < 20 ? Brushes.Orange : (Brush)FindResource("Dim");
@@ -845,11 +913,20 @@ public partial class MainWindow : Window
         }
         finally { _usageBusy = false; }
     }
+    bool _fillingModels;
+    void FillModelBox()
+    {
+        _fillingModels = true;
+        ModelBox.ItemsSource = AppSettings.ModelsFor(_settings.Backend);
+        ModelBox.SelectedItem = _settings.ModelOption;
+        _fillingModels = false;
+    }
     void ModelBox_SelectionChanged(object s, SelectionChangedEventArgs e)
     {
-        if (ModelBox.SelectedItem is ModelOption m && m.Key != _settings.Model)
+        if (_fillingModels) return;
+        if (ModelBox.SelectedItem is ModelOption m && m.Key != _settings.CurrentModelKey)
         {
-            _settings.Model = m.Key;
+            _settings.CurrentModelKey = m.Key;
             _settings.Save();
             SetStatus($"번역 모델: {m.Short}");
         }
@@ -860,12 +937,12 @@ public partial class MainWindow : Window
         if (MessageBox.Show(this, $"{_settings.ModelOption.Short}({_settings.BackendLabel})로 다시 번역할까요?",
                 "다시 번역", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         CancelJob();
+        TransJobs.Find(_ytId)?.Cts.Cancel();
         foreach (var c in _state.Chunks) { c.Cues = null; c.Model = null; }
         YouTube.SaveState(_ytId, _state);
         RebuildCues();
         _openClock.Restart();
-        var cts = _jobCts = new CancellationTokenSource();
-        _ = RunTranslationAsync(cts.Token);
+        StartJob(_ytId, _meta ?? new VideoMeta(_ytId, "", 0, ""), _frags, _state);
     }
     void NoticeClose_Click(object s, RoutedEventArgs e) => NoticeBar.Visibility = Visibility.Collapsed;
     void FromStart_Click(object s, RoutedEventArgs e) => FromStart();
@@ -927,6 +1004,7 @@ public partial class MainWindow : Window
     {
         SaveHistory(force: true);
         CancelJob();
+        TransJobs.CancelAll();   // partial chunks are already cached; reopening resumes from the first missing one
     }
 
     // ---------- seek bar ----------

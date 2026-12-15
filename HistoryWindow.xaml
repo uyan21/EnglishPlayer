@@ -34,7 +34,7 @@
           <StackPanel>
             <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
             <TextBlock Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0">
-              <Run Text="{Binding KindText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding ProgressText, Mode=OneWay}" Foreground="#5AA9E6"/><Run Text="  ·  "/><Run Text="{Binding WhenText, Mode=OneWay}"/>
+              <Run Text="{Binding KindText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding ProgressText, Mode=OneWay}" Foreground="#5AA9E6"/><Run Text="{Binding TransSep, Mode=OneWay}"/><Run Text="{Binding TransText, Mode=OneWay}" Foreground="#7BC47F"/><Run Text="  ·  "/><Run Text="{Binding WhenText, Mode=OneWay}"/>
             </TextBlock>
             <TextBlock Text="{Binding LastCueText}" Foreground="{StaticResource Ko}" Opacity="0.8" FontFamily="Arial" FontSize="13"
                        FontStyle="Italic" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>

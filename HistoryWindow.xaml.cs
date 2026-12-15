@@ -11,12 +11,20 @@ public partial class HistoryWindow : Window
     {
         InitializeComponent();
         Reload();
+        // live translation progress per entry
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        bool hadJobs = false;
+        t.Tick += (_, _) => { bool jobs = TransJobs.CountOther(null) > 0; if (!jobs && !hadJobs) return; hadJobs = jobs; var key = (List.SelectedItem as HistoryEntry)?.Key; Reload(key); };
+        Loaded += (_, _) => t.Start();
+        Closed += (_, _) => t.Stop();
     }
 
-    void Reload()
+    void Reload(string? keepKey = null)
     {
         var all = HistoryStore.Load().OrderByDescending(e => e.LastWatched).ToList();
+        foreach (var e in all) if (e.Kind == "youtube" && e.VideoId != null) e.TransText = TransJobs.StatusFor(e.VideoId) ?? "";
         List.ItemsSource = all;
+        if (keepKey != null) { var i = all.FindIndex(e => e.Key == keepKey); if (i >= 0) { List.SelectedIndex = i; return; } }
         Header.Text = all.Count == 0 ? "아직 본 영상이 없어요." : $"최근 본 순서 · {all.Count}개 · 두 번 누르면 이어서 재생";
         if (all.Count > 0) List.SelectedIndex = 0;
     }

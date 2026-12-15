@@ -10,10 +10,13 @@ public partial class SettingsWindow : Window
     {
         InitializeComponent();
         _s = s;
-        RCli.IsChecked = s.Backend != "api";
-        RApi.IsChecked = s.Backend == "api";
-        ModelBox.ItemsSource = AppSettings.Models;
+        _loading = true;
+        (s.Backend switch { "api" => RApi, "agy" => RAgy, "codex" => RCodex, _ => RCli }).IsChecked = true;
+        _loading = false;
+        ModelBox.ItemsSource = AppSettings.ModelsFor(s.Backend);
         ModelBox.SelectedItem = s.ModelOption;
+        ConcBox.ItemsSource = Enumerable.Range(1, 8).ToList();
+        ConcBox.SelectedItem = Math.Clamp(s.MaxConcurrent, 1, 8);
         UpdChk.IsChecked = s.CheckUpdates;
         bool saved = AppSettings.HasSavedKey;
         bool usable = AppSettings.LoadApiKey() != null;
@@ -26,8 +29,40 @@ public partial class SettingsWindow : Window
         Loaded += async (_, _) => { await RefreshLogin(); await RefreshYouTube(); };
     }
 
+    bool _loading = true;
+    string SelBackend => RApi.IsChecked == true ? "api" : RAgy.IsChecked == true ? "agy" : RCodex.IsChecked == true ? "codex" : "cli";
+
+    async void Backend_Changed(object s, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var be = SelBackend;
+        var saved = AppSettings.Load();
+        saved.Backend = be;
+        ModelBox.ItemsSource = AppSettings.ModelsFor(be);
+        ModelBox.SelectedItem = saved.ModelOption;
+        await RefreshLogin();
+    }
+
     async Task RefreshLogin()
     {
+        var be = SelBackend;
+        bool claude = be == "cli";
+        LoginHead.Text = be switch { "agy" => "Antigravity 상태", "codex" => "Codex 로그인", "api" => "Claude Code 로그인", _ => "Claude Code 로그인" };
+        BLogin.Visibility = BCheckLogin.Visibility = (claude || be == "api") ? Visibility.Visible : Visibility.Collapsed;
+        if (be is "agy" or "codex")
+        {
+            LoginText.Text = "확인 중…";
+            var (os, od) = await ClaudeAuth.CheckOtherAsync(be);
+            if (SelBackend != be) return;
+            LoginText.Text = os switch
+            {
+                ClaudeAuth.State.LoggedIn => $"로그인됨 ({od})",
+                ClaudeAuth.State.LoggedOut => $"로그인 안 됨 — 터미널에서 {be} login",
+                ClaudeAuth.State.NotInstalled => $"{be}가 설치되어 있지 않아요",
+                _ => od,
+            };
+            return;
+        }
         LoginText.Text = "확인 중…";
         var (st, detail) = await ClaudeAuth.CheckAsync();
         LoginText.Text = st switch
@@ -100,9 +135,10 @@ public partial class SettingsWindow : Window
     void Save_Click(object s, RoutedEventArgs e)
     {
         var fresh = AppSettings.Load();
-        fresh.Backend = RApi.IsChecked == true ? "api" : "cli";
-        if (ModelBox.SelectedItem is ModelOption m) fresh.Model = m.Key;
+        fresh.Backend = SelBackend;
+        if (ModelBox.SelectedItem is ModelOption m) fresh.CurrentModelKey = m.Key;
         fresh.CheckUpdates = UpdChk.IsChecked == true;
+        if (ConcBox.SelectedItem is int n) fresh.MaxConcurrent = n;
         fresh.Save();
         if (ClearKey.IsChecked == true) AppSettings.SaveApiKey(null);
         else if (KeyBox.Password.Length > 0) AppSettings.SaveApiKey(KeyBox.Password);

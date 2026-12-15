@@ -5,6 +5,60 @@
         Title="영어 듣기 플레이어" Width="1400" Height="860" MinWidth="960" MinHeight="560"
         Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico"
         AllowDrop="True" Drop="Window_Drop" PreviewKeyDown="Window_PreviewKeyDown" Closing="Window_Closing">
+  <Window.Resources>
+    <!-- bottom control buttons: icon + short label + key chip -->
+    <Style x:Key="Nav" TargetType="Button">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Background" Value="#252932"/>
+      <Setter Property="BorderBrush" Value="#343944"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Height" Value="40"/>
+      <Setter Property="Padding" Value="14,0"/>
+      <Setter Property="Margin" Value="0,0,8,8"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid x:Name="root" RenderTransformOrigin="0.5,0.5">
+              <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                <Border.Effect><DropShadowEffect Color="Black" BlurRadius="8" ShadowDepth="1.5" Opacity="0.35"/></Border.Effect>
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <Border x:Name="ov" CornerRadius="9" Background="White" Opacity="0" IsHitTestVisible="False"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ov" Property="Opacity" Value="0.08"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Acc}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="ov" Property="Background" Value="Black"/>
+                <Setter TargetName="ov" Property="Opacity" Value="0.22"/>
+                <Setter TargetName="root" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value></Setter>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="root" Property="Opacity" Value="0.45"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="NavIcon" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="16"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,1,9,0"/>
+    </Style>
+    <Style x:Key="NavKey" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Opacity" Value="0.5"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="10,1,0,0"/>
+    </Style>
+  </Window.Resources>
   <Grid>
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="*"/>
@@ -43,6 +97,8 @@
       <!-- status + resume notice -->
       <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
         <Button x:Name="BRetry" DockPanel.Dock="Right" Content="다시 시도" Click="Retry_Click" Visibility="Collapsed" Padding="10,2" Margin="6,0,0,0"/>
+        <TextBlock x:Name="BgText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource Acc}" FontSize="13"
+                 Margin="10,0,0,0" Visibility="Collapsed"/>
         <TextBlock x:Name="UsageText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource Dim}" FontSize="13"
                  Margin="10,0,0,0" Visibility="Collapsed"/>
         <TextBlock VerticalAlignment="Center" x:Name="StatusText" Foreground="{StaticResource Dim}" FontSize="13"
@@ -76,17 +132,17 @@
                   ValueChanged="Seek_ValueChanged"/>
         </DockPanel>
         <WrapPanel>
-          <Button x:Name="BPrev" Click="Prev_Click" Content="◀ 이전 문장  ←"/>
-          <Button x:Name="BRep" Click="Rep_Click" Content="⟲ 다시 듣기  R"/>
-          <Button x:Name="BNext" Click="Next_Click" Content="다음 문장 ▶  →"/>
-          <Button x:Name="BPlay" Click="Play_Click" Content="재생/정지  Space"/>
-          <Button x:Name="BLoop" Click="Loop_Click" Content="한 문장 반복  L"/>
-          <Button x:Name="BStop" Click="Stop_Click" Content="문장마다 멈춤  P"/>
-          <Button x:Name="BSlow" Click="Slow_Click" Content="느리게 0.75×  S"/>
-          <Button x:Name="BEn" Click="En_Click" Content="영어 자막  E"/>
-          <Button x:Name="BKo" Click="Ko_Click" Content="한글 자막  K"/>
-          <Button x:Name="BHistory" Click="History_Click" Content="기록  H"/>
-          <Button x:Name="BOpen" Click="Open_Click" Content="파일 열기…  O"/>
+          <Button x:Name="BPrev" Style="{StaticResource Nav}" Click="Prev_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE892;"/><TextBlock Text="이전 문장"/><TextBlock Style="{StaticResource NavKey}" Text="←"/></StackPanel></Button>
+          <Button x:Name="BRep" Style="{StaticResource Nav}" Click="Rep_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE7A7;"/><TextBlock Text="다시 듣기"/><TextBlock Style="{StaticResource NavKey}" Text="R"/></StackPanel></Button>
+          <Button x:Name="BNext" Style="{StaticResource Nav}" Click="Next_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE893;"/><TextBlock Text="다음 문장"/><TextBlock Style="{StaticResource NavKey}" Text="→"/></StackPanel></Button>
+          <Button x:Name="BPlay" Style="{StaticResource Nav}" Click="Play_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE768;"/><TextBlock Text="재생/정지"/><TextBlock Style="{StaticResource NavKey}" Text="Space"/></StackPanel></Button>
+          <Button x:Name="BLoop" Style="{StaticResource Nav}" Click="Loop_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8ED;"/><TextBlock Text="한 문장 반복"/><TextBlock Style="{StaticResource NavKey}" Text="L"/></StackPanel></Button>
+          <Button x:Name="BStop" Style="{StaticResource Nav}" Click="Stop_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE769;"/><TextBlock Text="문장마다 멈춤"/><TextBlock Style="{StaticResource NavKey}" Text="P"/></StackPanel></Button>
+          <Button x:Name="BSlow" Style="{StaticResource Nav}" Click="Slow_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE916;"/><TextBlock Text="느리게 0.75×"/><TextBlock Style="{StaticResource NavKey}" Text="S"/></StackPanel></Button>
+          <Button x:Name="BEn" Style="{StaticResource Nav}" Click="En_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="A"/><TextBlock Text="영어 자막"/><TextBlock Style="{StaticResource NavKey}" Text="E"/></StackPanel></Button>
+          <Button x:Name="BKo" Style="{StaticResource Nav}" Click="Ko_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="가"/><TextBlock Text="한글 자막"/><TextBlock Style="{StaticResource NavKey}" Text="K"/></StackPanel></Button>
+          <Button x:Name="BHistory" Style="{StaticResource Nav}" Click="History_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE81C;"/><TextBlock Text="기록"/><TextBlock Style="{StaticResource NavKey}" Text="H"/></StackPanel></Button>
+          <Button x:Name="BOpen" Style="{StaticResource Nav}" Click="Open_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8E5;"/><TextBlock Text="파일 열기"/><TextBlock Style="{StaticResource NavKey}" Text="O"/></StackPanel></Button>
         </WrapPanel>
       </StackPanel>
 
