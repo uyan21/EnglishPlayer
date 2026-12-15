@@ -1,0 +1,169 @@
+<Window x:Class="EnglishPlayer.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="영어 듣기 플레이어" Width="1400" Height="860" MinWidth="960" MinHeight="560"
+        Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico"
+        AllowDrop="True" Drop="Window_Drop" PreviewKeyDown="Window_PreviewKeyDown" Closing="Window_Closing">
+  <Grid>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="400"/>
+    </Grid.ColumnDefinitions>
+
+    <DockPanel Margin="16,12,16,16">
+      <!-- YouTube URL + model -->
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" LastChildFill="True">
+        <Button DockPanel.Dock="Right" x:Name="BSettings" Click="Settings_Click" Content="설정" Margin="6,0,0,0"/>
+        <Button DockPanel.Dock="Right" x:Name="BYtLogin" Click="YtLogin_Click" Content="유튜브 로그인" Margin="6,0,0,0"
+                ToolTip="YouTube Premium 계정으로 로그인하면 광고 없이 재생돼요"/>
+        <Button DockPanel.Dock="Right" x:Name="BRetranslate" Click="Retranslate_Click" Content="다시 번역" Margin="6,0,0,0" IsEnabled="False"
+                ToolTip="지금 영상의 영어 자막을 선택한 모델로 다시 번역해요"/>
+        <ComboBox DockPanel.Dock="Right" x:Name="ModelBox" Width="230" Margin="6,0,0,0" Focusable="False"
+                  VerticalContentAlignment="Center" FontSize="13" SelectionChanged="ModelBox_SelectionChanged"
+                  ToolTip="번역에 쓸 Claude 모델"/>
+        <Button DockPanel.Dock="Right" x:Name="BYouTube" Click="YouTube_Click" Content="유튜브 열기" Margin="6,0,0,0"/>
+        <Grid>
+          <TextBox x:Name="UrlBox" FontSize="14" Padding="8,6" VerticalContentAlignment="Center"
+                   Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}"
+                   CaretBrush="{StaticResource Text}" KeyDown="UrlBox_KeyDown"/>
+          <TextBlock Text="유튜브 링크를 붙여 넣으세요 (Enter)" Foreground="{StaticResource Dim}" FontSize="13"
+                     Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Text, ElementName=UrlBox}" Value="">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+        </Grid>
+      </DockPanel>
+
+      <!-- status + resume notice -->
+      <TextBlock DockPanel.Dock="Top" x:Name="StatusText" Foreground="{StaticResource Dim}" FontSize="13" Margin="2,0,0,6"
+                 TextTrimming="CharacterEllipsis"/>
+      <Border DockPanel.Dock="Top" x:Name="NoticeBar" Visibility="Collapsed" Background="#22313F" CornerRadius="5"
+              Padding="12,6" Margin="0,0,0,8">
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Content="✕" Click="NoticeClose_Click" Margin="6,0,0,0" Padding="8,3"/>
+          <Button DockPanel.Dock="Right" Content="처음부터  Home" Click="FromStart_Click" Margin="6,0,0,0" Padding="10,3"/>
+          <TextBlock x:Name="NoticeText" Foreground="{StaticResource Text}" FontSize="14" VerticalAlignment="Center"/>
+        </DockPanel>
+      </Border>
+
+      <!-- controls -->
+      <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+        <DockPanel Margin="0,0,0,8">
+          <TextBlock x:Name="TimeText" DockPanel.Dock="Right" Foreground="{StaticResource Dim}"
+                     FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" Margin="10,0,0,0" Text="0:00 / 0:00"/>
+          <Slider x:Name="Seek" Minimum="0" Maximum="1" IsMoveToPointEnabled="True" Focusable="False"
+                  VerticalAlignment="Center"
+                  PreviewMouseLeftButtonDown="Seek_DragStart" PreviewMouseLeftButtonUp="Seek_DragEnd"
+                  ValueChanged="Seek_ValueChanged"/>
+        </DockPanel>
+        <WrapPanel>
+          <Button x:Name="BPrev" Click="Prev_Click" Content="◀ 이전 문장  ←"/>
+          <Button x:Name="BRep" Click="Rep_Click" Content="⟲ 다시 듣기  R"/>
+          <Button x:Name="BNext" Click="Next_Click" Content="다음 문장 ▶  →"/>
+          <Button x:Name="BPlay" Click="Play_Click" Content="재생/정지  Space"/>
+          <Button x:Name="BLoop" Click="Loop_Click" Content="한 문장 반복  L"/>
+          <Button x:Name="BStop" Click="Stop_Click" Content="문장마다 멈춤  P"/>
+          <Button x:Name="BSlow" Click="Slow_Click" Content="느리게 0.75×  S"/>
+          <Button x:Name="BEn" Click="En_Click" Content="영어 자막  E"/>
+          <Button x:Name="BKo" Click="Ko_Click" Content="한글 자막  K"/>
+          <Button x:Name="BHistory" Click="History_Click" Content="기록  H"/>
+          <Button x:Name="BOpen" Click="Open_Click" Content="파일 열기…  O"/>
+        </WrapPanel>
+        <TextBlock Foreground="{StaticResource Dim}" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0"
+                   Text="오른쪽 목록에서 문장을 누르면 그 문장부터 재생돼요. 영상 파일을 끌어다 놓거나 유튜브 링크를 붙여 넣어도 돼요."/>
+      </StackPanel>
+
+      <!-- video + subtitles -->
+      <Border Background="Black" CornerRadius="6" ClipToBounds="True">
+        <Grid x:Name="VideoGrid">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <MediaElement x:Name="Player" LoadedBehavior="Manual" UnloadedBehavior="Manual" Stretch="Uniform"
+                        MouseLeftButtonUp="Video_Click"
+                        MediaOpened="Player_MediaOpened" MediaEnded="Player_MediaEnded" MediaFailed="Player_MediaFailed"/>
+          <wv2:WebView2 x:Name="Web" Visibility="Collapsed" DefaultBackgroundColor="Black"/>
+          <TextBlock x:Name="EmptyText" Foreground="{StaticResource Dim}" FontSize="16"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="30"
+                     Text="영상 파일을 끌어다 놓거나, 위에 유튜브 링크를 붙여 넣으세요"/>
+          <StackPanel x:Name="SubPanel" VerticalAlignment="Bottom" Margin="30,0,30,28" IsHitTestVisible="False">
+            <StackPanel.Effect>
+              <DropShadowEffect Color="Black" BlurRadius="6" ShadowDepth="0" Opacity="1"/>
+            </StackPanel.Effect>
+            <TextBlock x:Name="SubEn" Foreground="White" FontFamily="Arial" FontWeight="Bold" FontSize="28"
+                       TextAlignment="Center" TextWrapping="Wrap"/>
+            <TextBlock x:Name="SubKo" Foreground="{StaticResource Ko}" FontWeight="Bold" FontSize="26"
+                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,2,0,0"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DockPanel>
+
+    <!-- cue list -->
+    <Border Grid.Column="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
+      <DockPanel>
+        <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="16,14">
+          <TextBlock x:Name="ListHeader" Foreground="{StaticResource Dim}" FontSize="14" TextWrapping="Wrap" Text="대사 0개"/>
+        </Border>
+        <ListBox x:Name="CueList" Background="Transparent" BorderThickness="0" Focusable="False"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                 PreviewMouseLeftButtonUp="CueList_Click">
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="Focusable" Value="False"/>
+              <Setter Property="Cursor" Value="Hand"/>
+              <Setter Property="Template">
+                <Setter.Value>
+                  <ControlTemplate TargetType="ListBoxItem">
+                    <Grid>
+                      <Border x:Name="bg" Background="Transparent" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="16,10">
+                        <ContentPresenter/>
+                      </Border>
+                      <Rectangle x:Name="mark" Width="3" HorizontalAlignment="Left" Fill="{StaticResource Acc}" Visibility="Collapsed"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="bg" Property="Background" Value="#252931"/>
+                      </Trigger>
+                      <Trigger Property="IsSelected" Value="True">
+                        <Setter TargetName="bg" Property="Background" Value="#22313F"/>
+                        <Setter TargetName="mark" Property="Visibility" Value="Visible"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="48"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding StartText}" Foreground="{StaticResource Dim}" FontFamily="Consolas" FontSize="12" Margin="0,2,0,0"/>
+                <StackPanel Grid.Column="1">
+                  <TextBlock Text="{Binding En}" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="15" TextWrapping="Wrap"/>
+                  <TextBlock Text="{Binding Ko}" Foreground="{StaticResource Ko}" FontSize="13" TextWrapping="Wrap"
+                             Opacity="{Binding KoOpacity}" Visibility="{Binding KoVisibility}"/>
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

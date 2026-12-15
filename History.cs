@@ -1,0 +1,121 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace EnglishPlayer;
+
+public sealed class HistoryEntry
+{
+    public string Key { get; set; } = "";          // "yt:<id>" or "file:<full path>"
+    public string Kind { get; set; } = "";         // "youtube" | "file"
+    public string Title { get; set; } = "";
+    public string Source { get; set; } = "";       // URL or file path
+    public string? VideoId { get; set; }
+    public double Duration { get; set; }
+    public double LastPos { get; set; }
+    public double MaxPos { get; set; }
+    public int LastCue { get; set; } = -1;
+    public string LastCueText { get; set; } = "";
+    public DateTime LastWatched { get; set; }
+
+    [JsonIgnore] public double Percent => Duration > 0 ? Math.Min(100, MaxPos / Duration * 100) : 0;
+    [JsonIgnore] public string ProgressText => Duration > 0 ? $"{Util.Fmt(LastPos)} / {Util.Fmt(Duration)} ({Percent:0}%)" : Util.Fmt(LastPos);
+    [JsonIgnore] public string WhenText => LastWatched.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    [JsonIgnore] public string KindText => Kind == "youtube" ? "유튜브" : "파일";
+}
+
+public static class HistoryStore
+{
+    static string FilePath => Path.Combine(Util.AppData, "history.json");
+    static readonly object Gate = new();
+
+    public static List<HistoryEntry> Load()
+    {
+        lock (Gate)
+        {
+            try { return JsonSerializer.Deserialize<List<HistoryEntry>>(File.ReadAllText(FilePath)) ?? new(); }
+            catch { return new(); }
+        }
+    }
+
+    public static HistoryEntry? Find(string key) => Load().FirstOrDefault(e => e.Key == key);
+
+    public static void Upsert(HistoryEntry e)
+    {
+        lock (Gate)
+        {
+            var all = Load();
+            all.RemoveAll(x => x.Key == e.Key);
+            all.Insert(0, e);
+            Util.AtomicWrite(FilePath, JsonSerializer.Serialize(all.OrderByDescending(x => x.LastWatched).ToList(), Util.Json));
+        }
+    }
+
+    public static void Delete(string key)
+    {
+        lock (Gate)
+        {
+            var all = Load();
+            all.RemoveAll(x => x.Key == key);
+            Util.AtomicWrite(FilePath, JsonSerializer.Serialize(all, Util.Json));
+        }
+    }
+}
+
+/// <summary>Claude Code login state, checked only through the CLI (`claude auth status`); credential files are never touched.</summary>
+public static class ClaudeAuth
+{
+    public enum State { LoggedIn, LoggedOut, NotInstalled, Unknown }
+
+    static Dictionary<string, string?> Env()
+    {
+        var env = new Dictionary<string, string?> { ["ANTHROPIC_API_KEY"] = null };
+        // test hook: point the status check at an empty config dir to simulate "logged out" without touching the real login
+        var fake = Environment.GetEnvironmentVariable("EP_TEST_CLAUDE_CONFIG_DIR");
+        if (!string.IsNullOrEmpty(fake)) env["CLAUDE_CONFIG_DIR"] = fake;
+        return env;
+    }
+
+    public static async Task<(State state, string detail)> CheckAsync(CancellationToken ct = default)
+    {
+        var claude = ClaudeCliBackend.FindClaude();
+        if (claude == null) return (State.NotInstalled, "");
+        try
+        {
+            var (exe, args) = Cmd(claude, ["auth", "status"]);
+            var r = await Proc.RunAsync(exe, args, workDir: Util.Dir(Util.LocalData, "work"), timeout: TimeSpan.FromSeconds(30), env: Env(), ct: ct);
+            var j = JsonNode.Parse(r.Out);
+            if (j?["loggedIn"]?.GetValue<bool>() == true)
+                return (State.LoggedIn, j["subscriptionType"]?.ToString() ?? j["authMethod"]?.ToString() ?? "");
+            if (j?["loggedIn"] != null) return (State.LoggedOut, "");
+            return (State.Unknown, r.Err.Trim());
+        }
+        catch (Exception ex) { return (State.Unknown, ex.Message); }
+    }
+
+    public static bool LooksLikeAuthError(string msg) =>
+        msg.Contains("/login", StringComparison.OrdinalIgnoreCase) || msg.Contains("Invalid API key", StringComparison.OrdinalIgnoreCase)
+        || msg.Contains("401") || msg.Contains("not logged in", StringComparison.OrdinalIgnoreCase)
+        || msg.Contains("OAuth", StringComparison.OrdinalIgnoreCase) || msg.Contains("authentication", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Open a visible console running `claude auth login` (Windows Terminal if present).</summary>
+    public static void OpenLoginConsole()
+    {
+        var claude = ClaudeCliBackend.FindClaude() ?? throw new Exception("Claude Code가 설치되어 있지 않아요.");
+        var cmdLine = $"\"{claude}\" auth login";
+        var wt = Util.FindOnPath("wt.exe")
+                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
+        var psi = File.Exists(wt)
+            ? new System.Diagnostics.ProcessStartInfo(wt) { UseShellExecute = true, ArgumentList = { "-w", "new", "--size", "100,28", "--title", "Claude 로그인", "cmd", "/k", cmdLine } }
+            : new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = true, ArgumentList = { "/k", cmdLine } };
+        psi.WorkingDirectory = Util.Dir(Util.LocalData, "work");
+        System.Diagnostics.Process.Start(psi);
+    }
+
+    static (string exe, List<string> args) Cmd(string claude, List<string> args)
+    {
+        if (claude.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)) { args.InsertRange(0, ["/c", claude]); return ("cmd.exe", args); }
+        return (claude, args);
+    }
+}

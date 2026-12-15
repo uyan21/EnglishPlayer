@@ -1,0 +1,23 @@
+bin/
+obj/
+app/
+app-test/
+release/
+data/
+.vs/
+*.user
+*.suo
+*.log
+
+# media and subtitles (never commit videos or their captions)
+*.mp4
+*.mkv
+*.webm
+*.m4a
+*.srt
+*.ass
+*.vtt
+*.json3
+
+# local previews
+icon-preview.png

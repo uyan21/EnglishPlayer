@@ -1,0 +1,825 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace EnglishPlayer;
+
+public partial class MainWindow : Window
+{
+    const double Pre = 0.25, Post = 0.35;
+
+    // ---- state ----
+    List<Cue> _cues = new();
+    readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    int _cur = -1, _target = -1;
+    bool _loop, _stopEach, _showEn = true, _showKo = true, _dragging, _slow;
+
+    IMediaBackend? _media;
+    readonly LocalBackend _local;
+    readonly YouTubeBackend _yt;
+    AppSettings _settings = AppSettings.Load();
+
+    // current item
+    string? _histKey;
+    HistoryEntry? _hist;
+    double _lastHistSave;
+    double _resumeAt = -1;
+    bool _pauseOnOpen;
+    bool _autoHold;   // YouTube: keep paused until the first subtitles exist (cleared when the user presses play)
+
+    // youtube translation job
+    string? _ytId;
+    VideoMeta? _meta;
+    List<Fragment>? _frags;
+    TranslationState? _state;
+    CancellationTokenSource? _jobCts;
+    readonly Stopwatch _openClock = new();
+
+    static readonly Brush OnBg = (Brush)new BrushConverter().ConvertFrom("#5AA9E6")!;
+    static readonly Brush OnFg = (Brush)new BrushConverter().ConvertFrom("#0B1520")!;
+    static readonly Brush KoBrush = (Brush)new BrushConverter().ConvertFrom("#FFD84D")!;
+    static readonly Brush DimBrush = (Brush)new BrushConverter().ConvertFrom("#8B8F98")!;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _local = new LocalBackend(Player);
+        _yt = new YouTubeBackend(Web);
+        _yt.OnClick += () => TogglePlay();
+        _yt.OnKey += (key, code) => HandleKey(WebKey(key, code));
+        _yt.OnEnded += () => { SaveHistory(); };
+        _yt.OnError += code => SetStatus(code switch
+        {
+            101 or 150 or 152 => "이 영상은 올린 사람이 다른 곳에서 재생하는 걸 막아 두었어요(퍼가기 금지). 자막은 그대로 만들어 두지만 여기선 재생할 수 없어요.",
+            100 => "영상을 찾을 수 없어요(삭제되었거나 비공개).",
+            5 => "유튜브 플레이어 오류(HTML5).",
+            _ => $"유튜브 플레이어 오류 {code}",
+        });
+        _yt.OnReady += OnYouTubeReady;
+        _timer.Tick += (_, _) => Tick();
+        SetOn(BEn, true); SetOn(BKo, true);
+
+        ModelBox.ItemsSource = AppSettings.Models;
+        ModelBox.SelectedItem = _settings.ModelOption;
+
+        Loaded += (_, _) =>
+        {
+            var args = Environment.GetCommandLineArgs();
+            if (args.Length > 1)
+            {
+                if (File.Exists(args[1])) LoadVideo(args[1]);
+                else if (YouTube.ParseId(args[1]) != null) _ = OpenYouTubeAsync(args[1]);
+            }
+            _timer.Start();
+            _ = CheckForUpdateAsync();
+        };
+        Title = BaseTitle;
+        ShowYtLogin(_settings.YouTubeSignedIn);
+        YouTubeBackend.DebugLog = Log;
+    }
+
+    static string BaseTitle => $"영어 듣기 플레이어 v{UpdateCheck.CurrentVersion}";
+
+    async Task CheckForUpdateAsync()
+    {
+        var rel = await UpdateCheck.CheckAsync(_settings);
+        if (rel == null) return;
+        NoticeText.Text = $"새 버전 v{rel.Version}이 나왔어요 — 클릭하면 다운로드 페이지가 열려요";
+        NoticeText.Cursor = Cursors.Hand;
+        NoticeText.MouseLeftButtonUp += (_, _) => Process.Start(new ProcessStartInfo(rel.Url) { UseShellExecute = true });
+        NoticeBar.Visibility = Visibility.Visible;
+    }
+
+    void SetStatus(string s) => Dispatcher.Invoke(() => StatusText.Text = s);
+    static void Log(string s)
+    {
+        try { File.AppendAllText(Path.Combine(Util.LocalData, "translate.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {s}\n"); } catch { }
+    }
+
+    // =====================================================================
+    //  Opening things
+    // =====================================================================
+    void BeginItem()
+    {
+        SaveHistory();
+        CancelJob();
+        _loop = false; SetOn(BLoop, false);
+        _cur = _target = -1;
+        _resumeAt = -1;
+        NoticeBar.Visibility = Visibility.Collapsed;
+        BRetranslate.IsEnabled = false;
+        _ytId = null; _meta = null; _frags = null; _state = null;
+        if (_slow) { _slow = false; SetOn(BSlow, false); }
+    }
+
+    void UseLocalSurface()
+    {
+        _yt.Stop();
+        Web.Visibility = Visibility.Collapsed;
+        Player.Visibility = Visibility.Visible;
+        Grid.SetRow(SubPanel, 0);
+        SubPanel.Margin = new Thickness(30, 0, 30, 28);
+        _media = _local;
+    }
+
+    void UseYouTubeSurface()
+    {
+        Player.Stop(); Player.Source = null; _local.MarkPaused();
+        Player.Visibility = Visibility.Collapsed;
+        Web.Visibility = Visibility.Visible;
+        // WebView2 is a native window: WPF can't draw over it, so subtitles move to a band below the video
+        Grid.SetRow(SubPanel, 1);
+        SubPanel.Margin = new Thickness(20, 10, 20, 14);
+        SubPanel.MinHeight = 86;
+        _media = _yt;
+    }
+
+    // ---------- local file ----------
+    void LoadVideo(string path)
+    {
+        BeginItem();
+        UseLocalSurface();
+        SubPanel.MinHeight = 0;
+        var stem = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path));
+        var en = ParseSrt(stem + ".en.srt");
+        var ko = ParseSrt(stem + ".ko.srt");
+        var main = en.Count > 0 ? en : ko;
+        SetCues(main.Select((c, i) => new Cue
+        {
+            S = c.s, E = c.e,
+            En = en.Count > i ? en[i].text : "",
+            Ko = ko.Count > i ? ko[i].text : "",
+        }).ToList());
+        ListHeader.Text = _cues.Count > 0
+            ? $"대사 {_cues.Count}개 · 클릭하면 그 문장으로 이동"
+            : "자막 파일(.en.srt / .ko.srt)을 찾지 못했어요";
+        Title = $"{BaseTitle} — {Path.GetFileName(path)}";
+        StatusText.Text = "";
+
+        _histKey = "file:" + Path.GetFullPath(path).ToLowerInvariant();
+        _hist = HistoryStore.Find(_histKey) ?? new HistoryEntry { Key = _histKey, Kind = "file", Source = Path.GetFullPath(path) };
+        _hist.Title = Path.GetFileNameWithoutExtension(path);
+        _resumeAt = ResumePoint(_hist);
+
+        string playPath;
+        try { playPath = PlayableCopy(path); }
+        catch (Exception ex)
+        {
+            EmptyText.Text = "영상을 준비하지 못했어요: " + ex.Message;
+            EmptyText.Visibility = Visibility.Visible;
+            return;
+        }
+        EmptyText.Visibility = Visibility.Collapsed;
+        Player.Source = new Uri(playPath);
+        _local.Duration = 0;
+        _pauseOnOpen = true;             // WPF only raises MediaOpened while playing: play, then pause on the first frame
+        Player.Play();
+        _local.MarkPaused();
+        SaveHistory(force: true);
+    }
+
+    /// <summary>Where to resume an entry: a little before the start of the last sentence. -1 = from the start.</summary>
+    double ResumePoint(HistoryEntry h)
+    {
+        if (h.LastPos < 5) return -1;
+        if (h.Duration > 0 && h.LastPos > h.Duration - 5) return -1;
+        if (h.LastCue >= 0 && h.LastCue < _cues.Count && Math.Abs(_cues[h.LastCue].S - h.LastPos) < 30)
+            return Math.Max(0, _cues[h.LastCue].S - Pre - 0.5);
+        return Math.Max(0, h.LastPos - 1.5);
+    }
+
+    void ShowResumeNotice(double at)
+    {
+        NoticeText.Text = $"지난번 {Util.Fmt(at)}부터 이어서 재생";
+        NoticeBar.Visibility = Visibility.Visible;
+    }
+
+    // ---------- YouTube ----------
+    async Task OpenYouTubeAsync(string input)
+    {
+        var id = YouTube.ParseId(input);
+        if (id == null) { SetStatus("유튜브 링크를 알아보지 못했어요. 주소를 다시 확인해 주세요."); return; }
+
+        if (!await EnsureWebView2Async()) return;
+        BeginItem();
+        UseYouTubeSurface();
+        _openClock.Restart();
+        _ytId = id;
+        _autoHold = true;
+        EmptyText.Visibility = Visibility.Collapsed;
+        SetCues(new());
+        ListHeader.Text = "자막 준비 중…";
+        Title = $"{BaseTitle} — 유튜브";
+
+        _histKey = "yt:" + id;
+        _hist = HistoryStore.Find(_histKey) ?? new HistoryEntry { Key = _histKey, Kind = "youtube", VideoId = id, Source = "https://www.youtube.com/watch?v=" + id };
+        var cachedMeta = YouTube.LoadMeta(id);
+        if (cachedMeta != null) _hist.Title = cachedMeta.Title;
+        _resumeAt = _hist.LastPos >= 5 && (_hist.Duration <= 0 || _hist.LastPos < _hist.Duration - 5) ? Math.Max(0, _hist.LastPos - 1.5) : -1;
+
+        try { await _yt.LoadAsync(id, Math.Max(0, _resumeAt)); }
+        catch (Exception ex) { SetStatus("유튜브 플레이어를 열지 못했어요: " + ex.Message); return; }
+
+        var cts = _jobCts = new CancellationTokenSource();
+        try
+        {
+            var (meta, frags) = await YouTube.GetCaptionsAsync(id, SetStatus, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            _meta = meta; _frags = frags;
+            _hist.Title = meta.Title;
+            if (meta.Duration > 0) _hist.Duration = meta.Duration;
+            Title = $"{BaseTitle} — {meta.Title}";
+            SaveHistory(force: true);
+
+            var plan = SubtitleTranslator.PlanChunks(frags);
+            var st = YouTube.LoadState(id);
+            if (st == null || st.Chunks.Count != plan.Count || st.Chunks.Where((c, i) => c.A != plan[i].a || c.B != plan[i].b).Any())
+                st = new TranslationState { Chunks = plan.Select(p => new TranslationState.Chunk { A = p.a, B = p.b }).ToList() };
+            _state = st;
+            BRetranslate.IsEnabled = true;
+            RebuildCues();
+            Log($"open {id} \"{meta.Title}\" source={meta.CaptionSource} frags={frags.Count} chunks={st.Chunks.Count} done={st.Chunks.Count(c => c.Cues != null)} captionsReady={_openClock.Elapsed.TotalSeconds:F1}s");
+
+            if (st.Complete) { SetStatus($"저장된 번역 사용 ({HeaderModel()})"); StartIfWaiting(); }
+            else await RunTranslationAsync(cts.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (YtDlpException ex)
+        {
+            SetStatus(ex.Message + "  →  [설정]에서 yt-dlp 업데이트를 해 보세요.");
+            ListHeader.Text = "자막을 가져오지 못했어요";
+            OfferYtDlpUpdate(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            SetStatus(ex.Message);
+            ListHeader.Text = "자막을 가져오지 못했어요";
+        }
+    }
+
+    void OnYouTubeReady()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_hist != null && _yt.Duration > 0) _hist.Duration = _yt.Duration;
+            if (_resumeAt >= 0) { _autoHold = false; ShowResumeNotice(_resumeAt); _media?.Seek(_resumeAt); _media?.Play(); }
+            else { if (_yt.IsPlaying) _yt.Pause(); StartIfWaiting(); }
+        });
+    }
+
+    /// <summary>Env-gated self test (EP_AUTOTEST_YT=1): seek, loop, history dialog, then close.</summary>
+    void RunYouTubeAutotest()
+    {
+        if (Environment.GetEnvironmentVariable("EP_AUTOTEST_YT") != "1") return;
+        var steps = new (double at, Action act)[]
+        {
+            (1, () => { Log($"autotest: go(10) -> cue S={_cues[10].S:F1}"); Go(10); }),
+            (4, () => Log($"autotest: after go(10) t={Now:F1} cur={_cur}")),
+            (4.2, () => { Log($"autotest: go(3) -> cue S={_cues[3].S:F1}, loop on"); Go(3); Loop_Click(this, new()); }),
+            (12, () => Log($"autotest: looping cue 3 [{_cues[3].S:F1}-{_cues[3].E:F1}] t={Now:F1} cur={_cur}")),
+            (12.2, () => { Loop_Click(this, new()); Log("autotest: open history"); Dispatcher.BeginInvoke(() => History_Click(this, new())); }),
+            (16, () => { foreach (Window w in OwnedWindows) w.Close(); }),
+            (17, () => Close()),
+        };
+        var start = Stopwatch.StartNew();
+        int k = 0;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        timer.Tick += (_, _) =>
+        {
+            while (k < steps.Length && start.Elapsed.TotalSeconds >= steps[k].at) steps[k++].act();
+            if (k >= steps.Length) timer.Stop();
+        };
+        timer.Start();
+    }
+
+    /// <summary>Start YouTube playback once the player is ready and the first subtitles exist.</summary>
+    void StartIfWaiting()
+    {
+        if (_media != _yt || !_yt.Ready || !_autoHold) return;
+        if (_state != null && _state.Chunks.Count > 0 && _state.Chunks[0].Cues != null)
+        {
+            _autoHold = false;
+            if (!_yt.IsPlaying && _yt.Position < 1) _yt.Play();
+            RunYouTubeAutotest();
+        }
+    }
+
+    async Task<bool> EnsureWebView2Async()
+    {
+        try
+        {
+            Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString();
+            return true;
+        }
+        catch (Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException)
+        {
+            var r = MessageBox.Show(this,
+                "유튜브를 재생하려면 Microsoft Edge WebView2 런타임이 필요해요.\n(Windows 10/11 대부분엔 이미 깔려 있어요)\n\n설치 페이지를 열까요?",
+                "WebView2 필요", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (r == MessageBoxResult.Yes)
+                Process.Start(new ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
+            await Task.CompletedTask;
+            return false;
+        }
+    }
+
+    // =====================================================================
+    //  Progressive translation
+    // =====================================================================
+    void CancelJob()
+    {
+        _jobCts?.Cancel();
+        _jobCts = null;
+    }
+
+    ILlmBackend? MakeBackend(out string? problem)
+    {
+        problem = null;
+        var model = _settings.ModelOption;
+        if (_settings.Backend == "api")
+        {
+            var key = AppSettings.LoadApiKey();
+            if (key == null) { problem = "API 키가 없어요. [설정]에서 키를 넣거나 'Claude Code(구독)'를 선택해 주세요."; return null; }
+            return new ClaudeApiBackend(model, key);
+        }
+        return new ClaudeCliBackend(model);
+    }
+
+    async Task<bool> EnsureClaudeLoginAsync(CancellationToken ct)
+    {
+        if (_settings.Backend == "api") return true;
+        var (st, _) = await ClaudeAuth.CheckAsync(ct);
+        if (st == ClaudeAuth.State.LoggedIn) return true;
+        if (st == ClaudeAuth.State.NotInstalled)
+        {
+            SetStatus("Claude Code가 설치되어 있지 않아 번역할 수 없어요. 영어 자막만 표시해요.");
+            MessageBox.Show(this,
+                "번역에 쓰는 Claude Code가 이 PC에 없어요.\n\n설치 방법: PowerShell에서\n  irm https://claude.ai/install.ps1 | iex\n를 실행한 뒤 이 프로그램을 다시 열어 주세요.\n\n(또는 [설정]에서 API 키 방식으로 바꿀 수 있어요)",
+                "Claude Code 필요", MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+        var dlg = new LoginWindow { Owner = this };
+        return dlg.ShowDialog() == true;
+    }
+
+    async Task RunTranslationAsync(CancellationToken ct)
+    {
+        if (_state == null || _frags == null || _ytId == null) return;
+        var id = _ytId; var st = _state; var frags = _frags; var title = _meta?.Title ?? "";
+        try
+        {
+            if (!await EnsureClaudeLoginAsync(ct)) { SetStatus("로그인하지 않아 번역을 멈췄어요. 영어 자막만 표시해요."); return; }
+            bool firstReported = st.Chunks.Any(c => c.Cues != null);
+            while (!ct.IsCancellationRequested)
+            {
+                // next chunk: the one under the playhead if it isn't done, otherwise the first undone one
+                int pos = st.Chunks.FindIndex(c => c.Cues == null && frags[c.A].S - 2 <= (_media?.Position ?? 0) && (_media?.Position ?? 0) < frags[c.B - 1].E + 2);
+                int ci = pos >= 0 ? pos : st.Chunks.FindIndex(c => c.Cues == null);
+                if (ci < 0) break;
+                var llm = MakeBackend(out var problem);
+                if (llm == null) { SetStatus(problem!); return; }
+                int doneCount = st.Chunks.Count(c => c.Cues != null);
+                SetStatus($"번역 중 ({llm.Name}) {doneCount + 1}/{st.Chunks.Count} · {Util.Fmt(frags[st.Chunks[ci].A].S)}~{Util.Fmt(frags[st.Chunks[ci].B - 1].E)}");
+                var context = ci > 0 && st.Chunks[ci - 1].Cues is { } prev ? prev : new List<CueRec>();
+                List<CueRec> cues;
+                var sw = Stopwatch.StartNew();
+                try
+                {
+                    cues = await SubtitleTranslator.TranslateRangeAsync(title, frags, st.Chunks[ci].A, st.Chunks[ci].B, context, llm, Log, ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) when (_settings.Backend != "api" && ClaudeAuth.LooksLikeAuthError(ex.Message))
+                {
+                    Log("auth error: " + ex.Message);
+                    if (!await EnsureClaudeLoginAsync(ct)) { SetStatus("로그인하지 않아 번역을 멈췄어요."); return; }
+                    continue;
+                }
+                if (ct.IsCancellationRequested || _ytId != id) return;
+                st.Chunks[ci].Cues = cues;
+                st.Chunks[ci].Model = llm.Name;
+                st.Model = _settings.ModelOption.Short; st.Backend = _settings.BackendLabel;
+                YouTube.SaveState(id, st);   // persist every finished chunk
+                Log($"chunk {ci + 1}/{st.Chunks.Count} done in {sw.Elapsed.TotalSeconds:F1}s, {cues.Count} cues, t+{_openClock.Elapsed.TotalSeconds:F1}s since open");
+                RebuildCues();
+                if (!firstReported) { firstReported = true; Log($"first playable subtitles at t+{_openClock.Elapsed.TotalSeconds:F1}s"); }
+                StartIfWaiting();
+            }
+            if (st.Complete)
+            {
+                SetStatus($"번역 완료 ({HeaderModel()}) · {Util.Fmt(_openClock.Elapsed.TotalSeconds)} 걸림");
+                Log($"all chunks done at t+{_openClock.Elapsed.TotalSeconds:F1}s");
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            SetStatus("번역 실패: " + ex.Message + " (영어 자막은 그대로 볼 수 있어요)");
+            Log("translate failed: " + ex);
+        }
+    }
+
+    string HeaderModel()
+    {
+        if (_state == null) return "";
+        var models = _state.Chunks.Where(c => c.Model != null).Select(c => c.Model!).Distinct().ToList();
+        return models.Count switch { 0 => "", 1 => models[0], _ => models[^1] + " 외" };
+    }
+
+    /// <summary>Translated chunks as cues; untranslated chunks as English-only fragments marked "번역 중…".</summary>
+    void RebuildCues()
+    {
+        if (_state == null || _frags == null) return;
+        var list = new List<Cue>();
+        foreach (var c in _state.Chunks)
+        {
+            if (c.Cues != null) list.AddRange(c.Cues.Select(r => new Cue { S = r.s, E = r.e, En = r.en, Ko = r.ko }));
+            else for (int i = c.A; i < c.B; i++) list.Add(new Cue { S = _frags[i].S, E = _frags[i].E, En = _frags[i].Text, Ko = Strings.Translating, Pending = true });
+        }
+        double targetS = _target >= 0 && _target < _cues.Count ? _cues[_target].S : -1;
+        SetCues(list);
+        if (targetS >= 0) _target = Math.Max(0, LastBefore(targetS + 0.01));
+        int done = _state.Chunks.Count(c => c.Cues != null);
+        var m = HeaderModel();
+        ListHeader.Text = $"대사 {_cues.Count}개 · " + (done == _state.Chunks.Count ? $"번역: {m}" : $"번역 {done}/{_state.Chunks.Count}" + (m != "" ? $" · {m}" : ""));
+    }
+
+    void SetCues(List<Cue> list)
+    {
+        foreach (var c in list) c.KoVisibility = _showKo ? Visibility.Visible : Visibility.Hidden;
+        _cues = list;
+        _cur = -1;
+        CueList.ItemsSource = _cues;
+    }
+
+    // =====================================================================
+    //  Local-file helpers
+    // =====================================================================
+    // Fragmented MP4 (YouTube/DASH style) can't be seeked by Windows' media engine.
+    // Remux such files losslessly into a cache copy with ffmpeg; the original is never touched.
+    static string PlayableCopy(string path)
+    {
+        if (!IsFragmentedMp4(path)) return path;
+        var cacheDir = Util.Dir(Util.LocalData, "cache");
+        var fi = new FileInfo(path);
+        var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..16];
+        var outFile = Path.Combine(cacheDir, hash + ".mp4");
+        if (File.Exists(outFile)) return outFile;
+
+        var ffmpeg = Util.FindFfmpeg() ?? throw new Exception("조각난 MP4라 ffmpeg가 필요한데 찾지 못했어요 (tools\\ffmpeg.exe).");
+        var tmp = outFile + ".part.mp4";
+        var psi = new ProcessStartInfo(ffmpeg) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        foreach (var a in new[] { "-v", "error", "-y", "-i", path, "-c", "copy", "-movflags", "+faststart", tmp })
+            psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        var err = p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        if (p.ExitCode != 0 || !File.Exists(tmp)) throw new Exception("ffmpeg 재포장 실패: " + err.Trim());
+        File.Move(tmp, outFile, true);
+        return outFile;
+    }
+
+    static bool IsFragmentedMp4(string path)
+    {
+        if (!path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".m4v", StringComparison.OrdinalIgnoreCase)) return false;
+        using var fs = File.OpenRead(path);   // walk top-level boxes; a 'moof' box means fragmented
+        var hdr = new byte[16];
+        long pos = 0;
+        for (int n = 0; n < 64 && pos + 8 <= fs.Length; n++)
+        {
+            fs.Position = pos;
+            if (fs.Read(hdr, 0, 8) < 8) break;
+            long size = (uint)(hdr[0] << 24 | hdr[1] << 16 | hdr[2] << 8 | hdr[3]);
+            var type = System.Text.Encoding.ASCII.GetString(hdr, 4, 4);
+            if (type == "moof") return true;
+            if (type == "mdat" && n > 0) return false;
+            if (size == 1) { fs.ReadExactly(hdr, 8, 8); size = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(hdr.AsSpan(8, 8)); }
+            if (size < 8) break;
+            pos += size;
+        }
+        return false;
+    }
+
+    static readonly Regex TimeRx = new(@"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)");
+    static List<(double s, double e, string text)> ParseSrt(string file)
+    {
+        var list = new List<(double, double, string)>();
+        if (!File.Exists(file)) return list;
+        var blocks = File.ReadAllText(file).Replace("\r", "").Trim().Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        foreach (var b in blocks)
+        {
+            var lines = b.Split('\n');
+            int ti = Array.FindIndex(lines, l => TimeRx.IsMatch(l));
+            if (ti < 0) continue;
+            var m = TimeRx.Match(lines[ti]);
+            double T(int k) => int.Parse(m.Groups[k].Value) * 3600 + int.Parse(m.Groups[k + 1].Value) * 60
+                               + int.Parse(m.Groups[k + 2].Value) + int.Parse(m.Groups[k + 3].Value) / Math.Pow(10, m.Groups[k + 3].Length);
+            list.Add((T(1), T(5), string.Join(" ", lines.Skip(ti + 1)).Trim()));
+        }
+        return list;
+    }
+
+    // =====================================================================
+    //  Playback core (shared by both backends)
+    // =====================================================================
+    double Now => _media?.Position ?? 0;
+    bool Playing => _media?.IsPlaying ?? false;
+    void Play() { _autoHold = false; _media?.Play(); }
+    void Pause() { _media?.Pause(); SaveHistory(force: true); }
+
+    int IdxAt(double t)
+    {
+        for (int i = 0; i < _cues.Count; i++)
+            if (t >= _cues[i].S - 0.05 && t <= _cues[i].E + 0.05) return i;
+        return -1;
+    }
+    int LastBefore(double t)
+    {
+        int r = -1;
+        for (int i = 0; i < _cues.Count; i++) if (_cues[i].S <= t + 0.05) r = i;
+        return r;
+    }
+
+    void Go(int i)
+    {
+        if (_cues.Count == 0 || _media == null) return;
+        i = Math.Clamp(i, 0, _cues.Count - 1);
+        _target = i;
+        _media.Seek(Math.Max(0, _cues[i].S - Pre));
+        Play();
+    }
+
+    void Tick()
+    {
+        if (_media == null) return;
+        if (_autoHold && _media == _yt && _yt.Ready && _yt.IsPlaying) _yt.Pause();   // YouTube started on its own
+        double t = Now;
+        if (_target >= 0 && _target < _cues.Count && t >= _cues[_target].E + Post)
+        {
+            if (_loop) { _media.Seek(Math.Max(0, _cues[_target].S - Pre)); return; }
+            if (_stopEach) Pause();
+            _target = -1;
+        }
+        int i = IdxAt(t);
+        bool pending = i >= 0 && _cues[i].Pending;
+        SubEn.Text = i >= 0 && _showEn ? _cues[i].En : "";
+        SubKo.Text = i >= 0 && _showKo ? _cues[i].Ko : "";
+        SubKo.Foreground = pending ? DimBrush : KoBrush;
+        SubKo.FontSize = pending ? 18 : 26;
+        SetCur(i >= 0 ? i : LastBefore(t));
+        if (_stopEach && _target < 0 && i >= 0 && Playing) _target = i;
+
+        if (Environment.GetEnvironmentVariable("EP_DEBUG") is { } dbg)
+            try { File.AppendAllText(dbg, $"t={t:F2} dur={_media.Duration:F2} playing={Playing} cues={_cues.Count} cur={_cur}\n"); } catch { }
+
+        double dur = _media.Duration;
+        if (dur > 0)
+        {
+            if (!_dragging) { Seek.Maximum = dur; Seek.Value = Math.Min(t, dur); }
+            TimeText.Text = $"{Util.Fmt(t)} / {Util.Fmt(dur)}";
+        }
+        if (Playing && Environment.TickCount64 / 1000.0 - _lastHistSave >= 5) SaveHistory();
+    }
+
+    void SetCur(int i)
+    {
+        if (i == _cur) return;
+        _cur = i;
+        CueList.SelectedIndex = i;
+        if (i >= 0) CueList.ScrollIntoView(_cues[i]);
+    }
+
+    int Ref() => LastBefore(Now);
+    void Prev() { int c = Ref(); Go(IdxAt(Now) >= 0 || _target == c ? c - 1 : c); }
+    void Next() => Go(Ref() + 1);
+    void Rep() => Go(Math.Max(0, Ref()));
+    void TogglePlay() { if (Playing) Pause(); else Play(); }
+    void FromStart() { NoticeBar.Visibility = Visibility.Collapsed; _resumeAt = -1; _target = -1; _media?.Seek(0); Play(); }
+
+    // =====================================================================
+    //  History
+    // =====================================================================
+    void SaveHistory(bool force = false)
+    {
+        if (_hist == null || _media == null) return;
+        double t = Now;
+        if (!force && t < 0.5 && _hist.LastPos <= 0) return;
+        _lastHistSave = Environment.TickCount64 / 1000.0;
+        if (_media.Duration > 0) _hist.Duration = _media.Duration;
+        if (t > 0.5 || force)
+        {
+            _hist.LastPos = t;
+            _hist.MaxPos = Math.Max(_hist.MaxPos, t);
+        }
+        int c = _cur >= 0 && _cur < _cues.Count ? _cur : LastBefore(t);
+        _hist.LastCue = c;
+        _hist.LastCueText = c >= 0 && c < _cues.Count ? _cues[c].En : _hist.LastCueText;
+        _hist.LastWatched = DateTime.UtcNow;
+        try { HistoryStore.Upsert(_hist); } catch (Exception ex) { Log("history save failed: " + ex.Message); }
+    }
+
+    void OpenHistoryEntry(HistoryEntry e)
+    {
+        if (e.Kind == "youtube" && e.VideoId != null) _ = OpenYouTubeAsync(e.VideoId);
+        else if (File.Exists(e.Source)) LoadVideo(e.Source);
+        else MessageBox.Show(this, "파일을 찾을 수 없어요:\n" + e.Source, "기록", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    // =====================================================================
+    //  UI events
+    // =====================================================================
+    static void SetOn(Button b, bool on)
+    {
+        b.ClearValue(BackgroundProperty); b.ClearValue(ForegroundProperty); b.ClearValue(FontWeightProperty);
+        if (on) { b.Background = OnBg; b.Foreground = OnFg; b.FontWeight = FontWeights.Bold; }
+    }
+
+    void Prev_Click(object s, RoutedEventArgs e) => Prev();
+    void Next_Click(object s, RoutedEventArgs e) => Next();
+    void Rep_Click(object s, RoutedEventArgs e) => Rep();
+    void Play_Click(object s, RoutedEventArgs e) => TogglePlay();
+    void Loop_Click(object s, RoutedEventArgs e)
+    {
+        _loop = !_loop; SetOn(BLoop, _loop);
+        if (_loop && _target < 0 && _cues.Count > 0) _target = Math.Max(0, Ref());
+    }
+    void Stop_Click(object s, RoutedEventArgs e) { _stopEach = !_stopEach; SetOn(BStop, _stopEach); }
+    void Slow_Click(object s, RoutedEventArgs e) { _slow = !_slow; _media?.SetRate(_slow ? 0.75 : 1.0); SetOn(BSlow, _slow); }
+    void En_Click(object s, RoutedEventArgs e) { _showEn = !_showEn; SetOn(BEn, _showEn); }
+    void Ko_Click(object s, RoutedEventArgs e)
+    {
+        _showKo = !_showKo; SetOn(BKo, _showKo);
+        foreach (var c in _cues) c.KoVisibility = _showKo ? Visibility.Visible : Visibility.Hidden;
+    }
+    void Open_Click(object s, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog { Filter = "영상 파일|*.mp4;*.mkv;*.avi;*.wmv;*.mov;*.m4v|모든 파일|*.*" };
+        if (dlg.ShowDialog(this) == true) LoadVideo(dlg.FileName);
+    }
+    void YouTube_Click(object s, RoutedEventArgs e) => _ = OpenYouTubeAsync(UrlBox.Text);
+    void UrlBox_KeyDown(object s, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { _ = OpenYouTubeAsync(UrlBox.Text); Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); e.Handled = true; }
+        else if (e.Key == Key.Escape) { Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); e.Handled = true; }
+    }
+    void History_Click(object s, RoutedEventArgs e)
+    {
+        SaveHistory(force: true);
+        var w = new HistoryWindow { Owner = this };
+        if (w.ShowDialog() == true && w.Selected != null) OpenHistoryEntry(w.Selected);
+    }
+    void ShowYtLogin(bool on) => BYtLogin.Content = on ? "유튜브 ✓" : "유튜브 로그인";
+
+    async void YtLogin_Click(object s, RoutedEventArgs e)
+    {
+        var w = new YouTubeLoginWindow { Owner = this, BrowserUrl = _ytId != null ? $"https://www.youtube.com/watch?v={_ytId}&t={(int)Now}s" : null };
+        bool ok = w.ShowDialog() == true;
+        bool on = ok || await YouTubeAuth.CheckAsync(this);
+        _settings.YouTubeSignedIn = on; _settings.Save();
+        ShowYtLogin(on);
+        if (ok)
+        {
+            SetStatus("유튜브 로그인됨");
+            if (_media == _yt && _ytId != null) { var at = Now; _autoHold = false; await _yt.LoadAsync(_ytId, at); }   // reload signed in
+        }
+        else if (w.Blocked) SetStatus("구글이 프로그램 안 로그인을 막았어요 — 기본 브라우저에서 보거나, 광고가 있는 채로 여기서 보세요.");
+    }
+
+    void Settings_Click(object s, RoutedEventArgs e)    {
+        var w = new SettingsWindow(_settings) { Owner = this };
+        if (w.ShowDialog() == true)
+        {
+            _settings = AppSettings.Load();
+            ModelBox.SelectedItem = _settings.ModelOption;
+            ShowYtLogin(_settings.YouTubeSignedIn);
+        }
+    }
+    void ModelBox_SelectionChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (ModelBox.SelectedItem is ModelOption m && m.Key != _settings.Model)
+        {
+            _settings.Model = m.Key;
+            _settings.Save();
+            SetStatus($"번역 모델: {m.Short} — 이후 번역부터 적용돼요. 지금 영상을 이 모델로 바꾸려면 [다시 번역].");
+        }
+    }
+    void Retranslate_Click(object s, RoutedEventArgs e)
+    {
+        if (_ytId == null || _frags == null || _state == null) return;
+        if (MessageBox.Show(this, $"이 영상을 {_settings.ModelOption.Short}({_settings.BackendLabel})로 다시 번역할까요?\n(영어 자막은 그대로 쓰고, 한글 번역만 새로 만들어요)",
+                "다시 번역", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        CancelJob();
+        foreach (var c in _state.Chunks) { c.Cues = null; c.Model = null; }
+        YouTube.SaveState(_ytId, _state);
+        RebuildCues();
+        _openClock.Restart();
+        var cts = _jobCts = new CancellationTokenSource();
+        _ = RunTranslationAsync(cts.Token);
+    }
+    void NoticeClose_Click(object s, RoutedEventArgs e) => NoticeBar.Visibility = Visibility.Collapsed;
+    void FromStart_Click(object s, RoutedEventArgs e) => FromStart();
+
+    async void OfferYtDlpUpdate(string why)
+    {
+        if (MessageBox.Show(this, why + "\n\n유튜브가 바뀌어서 yt-dlp가 낡았을 수 있어요. 지금 yt-dlp를 업데이트할까요?",
+                "yt-dlp 업데이트", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        SetStatus("yt-dlp 업데이트 중…");
+        try { SetStatus("yt-dlp: " + await YouTube.UpdateYtDlpAsync() + "  — 다시 [유튜브 열기]를 눌러 주세요."); }
+        catch (Exception ex) { SetStatus("yt-dlp 업데이트 실패: " + ex.Message); }
+    }
+
+    void CueList_Click(object s, MouseButtonEventArgs e)
+    {
+        if (ItemsControl.ContainerFromElement(CueList, (DependencyObject)e.OriginalSource) is ListBoxItem item)
+            Go(CueList.ItemContainerGenerator.IndexFromContainer(item));
+        e.Handled = true;
+    }
+    void Video_Click(object s, MouseButtonEventArgs e) => TogglePlay();
+
+    void Window_Drop(object s, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files) LoadVideo(files[0]);
+        else if (e.Data.GetData(DataFormats.Text) is string text && YouTube.ParseId(text) != null) _ = OpenYouTubeAsync(text);
+    }
+
+    static Key WebKey(string key, string code) => code switch
+    {
+        "ArrowLeft" => Key.Left, "ArrowRight" => Key.Right, "Space" => Key.Space, "Home" => Key.Home,
+        _ when code.StartsWith("Key") && Enum.TryParse<Key>(code[3..], out var k) => k,
+        _ => Key.None,
+    };
+
+    bool HandleKey(Key k)
+    {
+        Action? a = k switch
+        {
+            Key.Left => Prev, Key.Right => Next, Key.R => Rep, Key.Space => TogglePlay, Key.Home => FromStart,
+            Key.L => () => Loop_Click(this, new()), Key.P => () => Stop_Click(this, new()),
+            Key.S => () => Slow_Click(this, new()), Key.E => () => En_Click(this, new()),
+            Key.K => () => Ko_Click(this, new()), Key.O => () => Open_Click(this, new()),
+            Key.H => () => History_Click(this, new()),
+            _ => null,
+        };
+        a?.Invoke();
+        return a != null;
+    }
+
+    void Window_PreviewKeyDown(object s, KeyEventArgs e)
+    {
+        if (Keyboard.FocusedElement is TextBox) return;          // typing a URL
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        var k = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;   // works with the Korean IME on
+        if (HandleKey(k)) e.Handled = true;
+    }
+
+    void Window_Closing(object? s, CancelEventArgs e)
+    {
+        SaveHistory(force: true);
+        CancelJob();
+    }
+
+    // ---------- seek bar ----------
+    void Seek_DragStart(object s, MouseButtonEventArgs e) => _dragging = true;
+    void Seek_DragEnd(object s, MouseButtonEventArgs e)
+    {
+        _dragging = false; _target = -1;
+        _media?.Seek(Seek.Value);
+    }
+    void Seek_ValueChanged(object s, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_dragging) TimeText.Text = $"{Util.Fmt(Seek.Value)} / {Util.Fmt(Seek.Maximum)}";
+    }
+
+    // ---------- local media events ----------
+    void Player_MediaOpened(object s, RoutedEventArgs e)
+    {
+        if (Player.NaturalDuration.HasTimeSpan) _local.Duration = Player.NaturalDuration.TimeSpan.TotalSeconds;
+        if (_hist != null && _local.Duration > 0) _hist.Duration = _local.Duration;
+        if (_pauseOnOpen)
+        {
+            _pauseOnOpen = false;
+            if (_resumeAt >= 0) { ShowResumeNotice(_resumeAt); _local.Seek(_resumeAt); _local.Play(); }
+            else { Player.Pause(); _local.MarkPaused(); _local.Seek(0); }
+        }
+        if (Environment.GetEnvironmentVariable("EP_AUTOTEST") == "1")
+            new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal, (t, _) =>
+            {
+                ((DispatcherTimer)t!).Stop();
+                if (_cues.Count > 8) Go(8);   // like clicking a sentence in the list
+                new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Normal, (t2, _) => { ((DispatcherTimer)t2!).Stop(); Close(); }, Dispatcher).Start();
+            }, Dispatcher).Start();
+    }
+    void Player_MediaEnded(object s, RoutedEventArgs e) { _local.Pause(); _local.Seek(0); _target = -1; SaveHistory(force: true); }
+    void Player_MediaFailed(object s, ExceptionRoutedEventArgs e)
+    {
+        EmptyText.Text = "영상을 열지 못했어요: " + e.ErrorException.Message;
+        EmptyText.Visibility = Visibility.Visible;
+    }
+}

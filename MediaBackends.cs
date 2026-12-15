@@ -1,0 +1,187 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json.Nodes;
+using System.Windows.Controls;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace EnglishPlayer;
+
+/// <summary>What the cue logic needs from a player, whether it's a local file or a YouTube embed.</summary>
+public interface IMediaBackend
+{
+    double Position { get; }
+    double Duration { get; }
+    bool IsPlaying { get; }
+    void Play();
+    void Pause();
+    void Seek(double t);
+    void SetRate(double r);
+}
+
+public sealed class LocalBackend(MediaElement me) : IMediaBackend
+{
+    bool _playing;
+    public double Duration { get; set; }
+    public double Position => me.Position.TotalSeconds;
+    public bool IsPlaying => _playing;
+    public void Play() { if (me.Source == null) return; me.Play(); _playing = true; }
+    public void Pause() { me.Pause(); _playing = false; }
+    public void Seek(double t) => me.Position = TimeSpan.FromSeconds(Math.Max(0, t));
+    public void SetRate(double r) => me.SpeedRatio = r;
+    public void MarkPaused() => _playing = false;
+}
+
+/// <summary>YouTube IFrame Player API inside WebView2. The page reports time every 50 ms; between reports the
+/// position is extrapolated so the sentence logic stays smooth.</summary>
+public sealed class YouTubeBackend : IMediaBackend
+{
+    readonly WebView2 _wv;
+    readonly Stopwatch _clock = Stopwatch.StartNew();
+    double _t, _stamp, _rate = 1, _seekTarget = -1, _seekUntil;
+    int _state = -1;   // YT: -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
+
+    public string VideoId { get; private set; } = "";
+    public double Duration { get; private set; }
+    public bool Ready { get; private set; }
+    public event Action? OnReady;
+    public event Action<int>? OnError;
+    public event Action? OnClick;
+    public event Action<string, string>? OnKey;   // (key, code)
+    public event Action? OnEnded;
+
+    public YouTubeBackend(WebView2 wv) => _wv = wv;
+
+    double Now => _clock.Elapsed.TotalSeconds;
+    public bool IsPlaying => _state == 1 || _state == 3;
+    public double Position => _state == 1 ? _t + (Now - _stamp) * _rate : _t;
+
+    static bool _envReady;
+    public static async Task EnsureEnvironmentAsync(WebView2 wv)
+    {
+        if (_envReady) return;
+        await wv.EnsureCoreWebView2Async(await WebEnv.GetAsync());   // same profile as the YouTube login window
+        if (Environment.GetEnvironmentVariable("EP_TEST_3PC") == "1") Setup3pcTest(wv.CoreWebView2);
+        var web = Util.Dir(Util.LocalData, "web");
+        File.WriteAllText(Path.Combine(web, "yt.html"), HostPage);
+        wv.CoreWebView2.SetVirtualHostNameToFolderMapping("englishplayer.local", web, CoreWebView2HostResourceAccessKind.Allow);
+        wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+        wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
+        wv.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = false;
+        _envReady = true;
+    }
+
+    public static Action<string>? DebugLog;
+
+    /// <summary>Env-gated check that the youtube.com iframe inside englishplayer.local can see youtube.com cookies
+    /// (third-party cookies allowed) — otherwise a YouTube sign-in would not reach the embedded player.</summary>
+    static void Setup3pcTest(CoreWebView2 core)
+    {
+        var ck = core.CookieManager.CreateCookie("EP_3PC_TEST", "1", ".youtube.com", "/");
+        ck.IsSecure = true; ck.SameSite = CoreWebView2CookieSameSiteKind.None;
+        core.CookieManager.AddOrUpdateCookie(ck);
+        core.FrameCreated += (_, fe) =>
+        {
+            var fr = fe.Frame;
+            fr.NavigationCompleted += async (_, _) =>
+            {
+                try
+                {
+                    var r = await fr.ExecuteScriptAsync("location.host + ' sees test cookie: ' + document.cookie.includes('EP_3PC_TEST') + ' cookies=' + document.cookie.split(';').length");
+                    DebugLog?.Invoke("3pc-test: frame " + r);
+                    if (!r.Contains("youtube.com")) return;   // about:blank etc. — wait for the player frame
+                    var have = await core.CookieManager.GetCookiesAsync("https://www.youtube.com");
+                    DebugLog?.Invoke("3pc-test: cookie store has test cookie: " + have.Any(c => c.Name == "EP_3PC_TEST") + ", youtube cookies: " + have.Count + ", tracking prevention: " + core.Profile.PreferredTrackingPreventionLevel);
+                    var sa = await fr.ExecuteScriptAsync("document.hasStorageAccess ? 'hasStorageAccess-api' : 'no-api'");
+                    DebugLog?.Invoke("3pc-test: " + sa);
+                }
+                catch (Exception ex) { DebugLog?.Invoke("3pc-test: " + ex.Message); }
+                core.CookieManager.DeleteCookie(ck);
+            };
+        };
+    }
+
+    public async Task LoadAsync(string videoId, double startAt)
+    {
+        await EnsureEnvironmentAsync(_wv);
+        _wv.CoreWebView2.WebMessageReceived -= OnMessage;
+        _wv.CoreWebView2.WebMessageReceived += OnMessage;
+        VideoId = videoId; Ready = false; _state = -1; _t = startAt; _stamp = Now; Duration = 0;
+        var start = ((int)Math.Max(0, startAt)).ToString();
+        _wv.CoreWebView2.Navigate($"https://englishplayer.local/yt.html?v={Uri.EscapeDataString(videoId)}&t={start}");
+    }
+
+    void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        JsonNode? m;
+        try { m = JsonNode.Parse(e.WebMessageAsJson); } catch { return; }
+        switch (m?["type"]?.ToString())
+        {
+            case "t":
+                double t = m["t"]!.GetValue<double>();
+                // right after a seek the page may still report the old position: ignore those
+                if (_seekTarget >= 0 && Now < _seekUntil && Math.Abs(t - _seekTarget) > 1.0) break;
+                _seekTarget = -1;
+                _t = t; _stamp = Now;
+                _state = m["s"]!.GetValue<int>();
+                _rate = m["r"]?.GetValue<double>() ?? 1;
+                Duration = m["d"]?.GetValue<double>() ?? Duration;
+                break;
+            case "ready":
+                Ready = true; Duration = m["d"]?.GetValue<double>() ?? 0;
+                OnReady?.Invoke();
+                break;
+            case "state":
+                _state = m["s"]!.GetValue<int>();
+                if (_state == 0) OnEnded?.Invoke();
+                break;
+            case "error": OnError?.Invoke(m["code"]!.GetValue<int>()); break;
+            case "click": OnClick?.Invoke(); break;
+            case "key": OnKey?.Invoke(m["key"]?.ToString() ?? "", m["code"]?.ToString() ?? ""); break;
+        }
+    }
+
+    void Js(string code) { if (_wv.CoreWebView2 != null) _ = _wv.CoreWebView2.ExecuteScriptAsync(code); }
+
+    public void Play() { Js("ep.play()"); _stamp = Now; _state = 1; }
+    public void Pause() { _t = Position; _stamp = Now; _state = 2; Js("ep.pause()"); }
+    public void Seek(double t)
+    {
+        t = Math.Max(0, t);
+        _t = t; _stamp = Now; _seekTarget = t; _seekUntil = Now + 1.5;
+        Js($"ep.seek({t.ToString(System.Globalization.CultureInfo.InvariantCulture)})");
+    }
+    public void SetRate(double r) { _t = Position; _stamp = Now; _rate = r; Js($"ep.rate({r.ToString(System.Globalization.CultureInfo.InvariantCulture)})"); }
+    public void Stop() { if (_wv.CoreWebView2 != null) _wv.CoreWebView2.Navigate("about:blank"); _state = -1; Ready = false; }
+
+    // The shield div keeps focus and clicks out of the cross-origin iframe, so our keys keep working.
+    const string HostPage = """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta name="referrer" content="strict-origin-when-cross-origin">
+        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
+        #p{position:absolute;inset:0;width:100%;height:100%}#shield{position:absolute;inset:0;cursor:pointer}</style></head>
+        <body><div id="p"></div><div id="shield" tabindex="0"></div>
+        <script>
+        const q=new URLSearchParams(location.search);const id=q.get('v');const start=parseInt(q.get('t')||'0');
+        const post=m=>window.chrome.webview.postMessage(m);
+        let player=null;
+        const s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';document.head.appendChild(s);
+        function onYouTubeIframeAPIReady(){
+          player=new YT.Player('p',{videoId:id,width:'100%',height:'100%',
+            playerVars:{autoplay:0,controls:0,disablekb:1,fs:0,rel:0,iv_load_policy:3,cc_load_policy:0,playsinline:1,start:start,origin:location.origin},
+            events:{
+              onReady:()=>{hideCc();post({type:'ready',d:player.getDuration()});
+                setInterval(()=>{try{post({type:'t',t:player.getCurrentTime(),d:player.getDuration(),s:player.getPlayerState(),r:player.getPlaybackRate()})}catch(e){}},50);},
+              onStateChange:e=>{if(e.data===1)hideCc();post({type:'state',s:e.data})},
+              onError:e=>post({type:'error',code:e.data})}});
+        }
+        function hideCc(){try{player.unloadModule('captions');player.unloadModule('cc')}catch(e){}}
+        window.ep={play:()=>player&&player.playVideo(),pause:()=>player&&player.pauseVideo(),
+          seek:t=>player&&player.seekTo(t,true),rate:r=>player&&player.setPlaybackRate(r)};
+        const sh=document.getElementById('shield');
+        sh.addEventListener('click',()=>{sh.focus();post({type:'click'})});
+        document.addEventListener('keydown',e=>{if(e.ctrlKey||e.altKey||e.metaKey)return;post({type:'key',key:e.key,code:e.code});e.preventDefault();});
+        window.addEventListener('load',()=>sh.focus());
+        </script></body></html>
+        """;
+}
