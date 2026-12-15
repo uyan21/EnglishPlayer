@@ -28,7 +28,7 @@ $title = -join ([char[]]@(0xC601, 0xC5B4, 0x20, 0xB4E3, 0xAE30, 0x20, 0xD50C, 0x
 
 $vpkArgs = @('pack', '--packId', 'EnglishPlayerApp', '--packVersion', $Version, '--packDir', $packDir,
     '--mainExe', 'EnglishPlayer.exe', '--packTitle', $title, '--packAuthors', 'uyan21',
-    '--icon', (Join-Path $root 'app.ico'), '--noPortable', '--outputDir', $outDir)
+    '--icon', (Join-Path $root 'app.ico'), '--noPortable', '--delta', 'none', '--outputDir', $outDir)
 if ($ReleaseNotes -and (Test-Path $ReleaseNotes)) { $vpkArgs += @('--releaseNotes', $ReleaseNotes) }
 & vpk @vpkArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack failed" }
