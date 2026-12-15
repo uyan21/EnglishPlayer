@@ -645,7 +645,7 @@ public partial class MainWindow : Window
             st.Model = job.Model.Short; st.Backend = AppSettings.LabelFor(job.Backend);
             YouTube.SaveState(id, st);   // persist every finished chunk, whether or not the video is on screen
         }
-        TransJobs.NoteSuccess(job.Backend);
+        TransJobs.NoteSuccess(job.Backend); job.RateRetries = 0;
         Log($"[{id}] chunk {ci + 1}/{st.Chunks.Count} done in {sw.Elapsed.TotalSeconds:F1}s, {cues.Count} cues, {job.DoneChunks}/{st.Chunks.Count} complete");
         await Dispatcher.InvokeAsync(() =>
         {
