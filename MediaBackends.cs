@@ -106,6 +106,7 @@ public sealed class YouTubeBackend : IMediaBackend
         };
     }
 
+    int _loadSeq;   // each load's page tags its messages with this, so the previous page's last ones are ignored (also when reopening the same video)
     public async Task LoadAsync(string videoId, double startAt)
     {
         await EnsureEnvironmentAsync(_wv);
@@ -113,13 +114,15 @@ public sealed class YouTubeBackend : IMediaBackend
         _wv.CoreWebView2.WebMessageReceived += OnMessage;
         VideoId = videoId; Ready = false; _state = -1; _t = startAt; _stamp = Now; Duration = 0;
         var start = ((int)Math.Max(0, startAt)).ToString();
-        _wv.CoreWebView2.Navigate($"https://englishplayer.local/yt.html?v={Uri.EscapeDataString(videoId)}&t={start}");
+        _wv.CoreWebView2.Navigate($"https://englishplayer.local/yt.html?v={Uri.EscapeDataString(videoId)}&t={start}&n={++_loadSeq}");
     }
 
     void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         JsonNode? m;
         try { m = JsonNode.Parse(e.WebMessageAsJson); } catch { return; }
+        // the last video's page keeps posting until the new one replaces it: its position or "ended" must not count for the new video
+        if (m?["n"] is { } mn && mn.GetValue<int>() != _loadSeq) return;
         switch (m?["type"]?.ToString())
         {
             case "t":
@@ -178,7 +181,7 @@ public sealed class YouTubeBackend : IMediaBackend
         <body><div id="p"></div><div id="shield" tabindex="0"></div>
         <script>
         const q=new URLSearchParams(location.search);const id=q.get('v');const start=parseInt(q.get('t')||'0');
-        const post=m=>window.chrome.webview.postMessage(m);
+        const n=parseInt(q.get('n')||'0');const post=m=>{m.n=n;window.chrome.webview.postMessage(m)};
         let player=null;
         const s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';document.head.appendChild(s);
         function onYouTubeIframeAPIReady(){

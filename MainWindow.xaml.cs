@@ -60,7 +60,7 @@ public partial class MainWindow : Window
         HookSeekBar();
         _local = new LocalBackend(Player);
         _yt = new YouTubeBackend(Web);
-        _yt.OnClick += () => TogglePlay();
+        _yt.OnClick += () => { TogglePlay(); };
         _yt.OnKey += (key, code) => HandleKey(WebKey(key, code));
         _yt.OnEnded += () => { SaveHistory(); Dispatcher.BeginInvoke(VideoEnded); };
         _yt.OnError += code => SetStatus(code switch
@@ -75,6 +75,8 @@ public partial class MainWindow : Window
         _showEn = _settings.ShowEn; _showKo = _settings.ShowKo; _loop = _settings.LoopLine; _stopEach = _settings.StopEach;
         SetOn(BEn, _showEn); SetOn(BKo, _showKo); SetOn(BLoop, _loop); SetOn(BStop, _stopEach);
         SetRateIdx(Math.Clamp(_settings.RateIdx, 0, Rates.Length - 1), save: false);
+        Loaded += (_, _) => FixNavLayout();
+        PreviewMouseDown += Window_PreviewMouseDown;
         if (_settings.DictOpen && _settings.DictWord.Length > 0) Loaded += (_, _) => LookUp(_settings.DictWord, null, restore: true);
         _loadingVol = true; VolSlider.Value = _settings.Volume; _loadingVol = false;
         ShowRepeat();
@@ -216,6 +218,9 @@ public partial class MainWindow : Window
     {
         SaveHistory();
         CancelJob();
+        _autoHold = false; _playNext = false;   // set again by the open that follows
+        FocusPlayer();
+        Dispatcher.BeginInvoke(FocusPlayer, DispatcherPriority.ApplicationIdle);   // after a closing dialog hands focus back
         _cur = _target = -1;   // 한 문장 반복 stays on: it picks up the first line played in the next video
         _resumeAt = -1;
         NoticeBar.Visibility = Visibility.Collapsed;
@@ -307,6 +312,7 @@ public partial class MainWindow : Window
 
     void ShowResumeNotice(double at)
     {
+        if (at < 1) return;
         NoticeText.Text = $"지난번 {Util.Fmt(at)}부터 이어서 재생";
         NoticeBar.Visibility = Visibility.Visible;
     }
@@ -592,7 +598,8 @@ public partial class MainWindow : Window
         if (_state != null && _state.Chunks.Count > 0 && (_state.Chunks[0].Cues != null || _state.Chunks[0].Failed == true || TransJobs.Find(_ytId) == null))   // nothing translating: play what there is
         {
             _autoHold = false;
-            if (!_yt.IsPlaying && _yt.Position < 1) _yt.Play();
+            if (!_yt.IsPlaying && (_yt.Position < 1 || _playNext)) _yt.Play();
+            _playNext = false;
             RunYouTubeAutotest();
         }
     }
@@ -1566,6 +1573,7 @@ public partial class MainWindow : Window
     {
         _settings.RepeatMode = (Math.Clamp(_settings.RepeatMode, 0, 3) + 1) % 4; _settings.Save();
         ShowRepeat();
+        UpdatePlPos();
         SetStatus(RepeatLabels[_settings.RepeatMode] + (_settings.RepeatMode is 1 or 3 && _plCtx == null ? " (재생목록 영상에서)" : ""));
     }
 
@@ -1588,6 +1596,9 @@ public partial class MainWindow : Window
         int i = c != null && CurrentItem is { } cur ? c.IndexOf(cur) : -1;
         PlPosText.Text = c != null && i >= 0 ? $"{c.Label} {i + 1}/{c.Items.Count}" : "";
         PlPosText.Visibility = PlPosText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BPrevVideo.Visibility = BNextVideo.Visibility = PlPosText.Visibility;
+        BPrevVideo.IsEnabled = i > 0 || ListWraps && c!.Items.Count > 1;
+        BNextVideo.IsEnabled = c != null && i >= 0 && (i < c.Items.Count - 1 || ListWraps && c.Items.Count > 1);
     }
 
     /// <summary>Opens a library item (YouTube id or file path) as part of its section, so 연속 재생 and Shift+←/→ follow that order.</summary>
@@ -1603,19 +1614,27 @@ public partial class MainWindow : Window
     }
 
     /// <summary>The next (dir 1) or previous (-1) video of the list on screen; false when there is none.</summary>
-    bool NextVideo(int dir, bool wrap)
+    /// <summary>play: start the opened video (end of video, or moving while playing); false opens it paused.</summary>
+    bool NextVideo(int dir, bool wrap, bool? play = null)
     {
         if (CurrentCtx() is not { } c || CurrentItem is not { } cur) return false;
         int i = c.IndexOf(cur);
         if (i < 0) return false;
         int n = i + dir;
         if (n < 0 || n >= c.Items.Count) { if (!wrap) return false; n = (n + c.Items.Count) % c.Items.Count; }
-        Log($"{c.Label} {(dir > 0 ? "next" : "previous")}: {n + 1}/{c.Items.Count}");
         var next = c.Items[n];
-        if (PlayCtx.IsPath(next)) { if (!File.Exists(next)) return false; LoadVideo(next); _plCtx = c.Id; UpdatePlPos(); }
+        if (PlayCtx.IsPath(next) && !File.Exists(next)) return false;
+        bool go = play ?? (Playing || _media == _yt && _autoHold);   // a YouTube video still waiting to start counts as playing
+        Log($"{c.Label} {(dir > 0 ? "next" : "previous")}: {n + 1}/{c.Items.Count} {(go ? "play" : "paused")}");
+        SaveHistory(force: true);
+        _next = go;
+        if (PlayCtx.IsPath(next)) { LoadVideo(next); _plCtx = c.Id; UpdatePlPos(); }
         else _ = OpenYouTubeAsync(next, c.Id);
         return true;
     }
+    bool ListWraps => _settings.RepeatMode == 3;
+    void PrevVideo_Click(object s, RoutedEventArgs e) => NextVideo(-1, ListWraps);
+    void NextVideo_Click(object s, RoutedEventArgs e) => NextVideo(1, ListWraps);
 
     /// <summary>The video reached its end (YouTube state 0 / MediaEnded).</summary>
     void VideoEnded()
@@ -1625,7 +1644,7 @@ public partial class MainWindow : Window
         switch (_settings.RepeatMode)
         {
             case 2: _target = -1; _media.Seek(0); RespectGapAt(0); Play(); return;
-            case 1 or 3: NextVideo(1, wrap: _settings.RepeatMode == 3); return;
+            case 1 or 3: NextVideo(1, wrap: _settings.RepeatMode == 3, play: true); return;
         }
     }
 
@@ -1675,8 +1694,8 @@ public partial class MainWindow : Window
             var id = YouTube.ParseId(url); var list = YouTube.ParseList(url);
             if (id != null && id == _ytId && (list == null || _offer?.Id == list || PlaylistBar.Visibility == Visibility.Visible)) continue;   // already on screen
             if (!_offered.Add(url) || UrlBox.Text.Trim() == url) continue;
-            UrlBox.Text = url;
-            UrlBox.Focus(); UrlBox.SelectAll();
+            UrlBox.Text = url;   // offered, not focused: the shortcuts keep working (Enter opens it)
+            _linkOffered = true;
             BOpenLink.Background = OnBg; BOpenLink.Foreground = OnFg;
             Log("link offered from " + (raw == chrome ? "chrome" : "clipboard"));
             return;
@@ -1687,14 +1706,41 @@ public partial class MainWindow : Window
     void OpenUrlBox()
     {
         BOpenLink.ClearValue(BackgroundProperty); BOpenLink.ClearValue(ForegroundProperty);
+        _linkOffered = false;
         _ = OpenYouTubeAsync(UrlBox.Text);
-        Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this);
+        FocusPlayer();
+    }
+    bool _linkOffered;
+
+    /// <summary>Takes keyboard focus out of a text box (never out of the video), so ←/→, Space and the other shortcuts work.</summary>
+    void FocusPlayer()
+    {
+        if (!IsActive)   // another window (a dialog, 백그라운드 번역) has the keyboard: only make the window, not a text box, get it back
+        {
+            if (FocusManager.GetFocusedElement(this) is TextBox) FocusManager.SetFocusedElement(this, this);
+            return;
+        }
+        if (Keyboard.FocusedElement is not (TextBox or null) && FocusManager.GetFocusedElement(this) is not TextBox) return;
+        Keyboard.ClearFocus();
+        FocusManager.SetFocusedElement(this, this);
+        Focus();
+    }
+    /// <summary>A click anywhere but a text box (video area, sentence list, empty space) leaves the text box.</summary>
+    void Window_PreviewMouseDown(object s, MouseButtonEventArgs e)
+    {
+        if (Keyboard.FocusedElement is TextBox && !(e.OriginalSource is DependencyObject d && FindAncestor<TextBox>(d) != null)) FocusPlayer();
+    }
+    static T? FindAncestor<T>(DependencyObject? d) where T : DependencyObject
+    {
+        for (; d != null; d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            if (d is T t) return t;
+        return null;
     }
 
     void UrlBox_KeyDown(object s, KeyEventArgs e)
     {
         if (e.Key == Key.Enter) { OpenUrlBox(); e.Handled = true; }
-        else if (e.Key == Key.Escape) { Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); e.Handled = true; }
+        else if (e.Key == Key.Escape) { FocusPlayer(); e.Handled = true; }
     }
     void History_Click(object s, RoutedEventArgs e)
     {
@@ -1991,6 +2037,38 @@ public partial class MainWindow : Window
         En = c.En, Ko = c.Pending ? "" : c.Ko, T = c.S,
         VideoId = _ytId, Source = _hist?.Source, Title = _hist?.Title ?? "", Kind = _hist?.Kind ?? (_ytId != null ? "youtube" : "local"),
     };
+    /// <summary>
+    /// Fixes each bottom-button column to the widest label it can ever show (느리게 0.25×, every repeat label, the badge),
+    /// so changing a state never moves or resizes a button.
+    /// </summary>
+    void FixNavLayout()
+    {
+        var buttons = NavGrid.Children.OfType<Button>().ToList();
+        var widest = new double[NavGrid.ColumnDefinitions.Count];
+        foreach (var cd in NavGrid.ColumnDefinitions) cd.Width = GridLength.Auto;
+        var weights = buttons.ToDictionary(b => b, b => b.ReadLocalValue(FontWeightProperty));
+        void Take()
+        {
+            foreach (var bold in new[] { false, true })   // a toggled-on button is bold, and wider
+            {
+                foreach (var b in buttons) b.FontWeight = bold ? FontWeights.Bold : FontWeights.Normal;
+                NavGrid.UpdateLayout();
+                foreach (var b in buttons) { int c = Grid.GetColumn(b); widest[c] = Math.Max(widest[c], b.DesiredSize.Width); }
+            }
+        }
+        string slow = SlowText.Text, rep = RepeatText.Text, badge = BgBadge.Text; var badgeVis = BgBadgeBox.Visibility;
+        BgBadge.Text = "88"; BgBadgeBox.Visibility = Visibility.Visible;
+        for (int i = 0; i < Math.Max(Rates.Length, RepeatLabels.Length); i++)
+        {
+            SlowText.Text = i == 0 || i >= Rates.Length ? "느리게" : $"느리게 {Rates[i]:0.##}×";
+            RepeatText.Text = RepeatLabels[Math.Min(i, RepeatLabels.Length - 1)];
+            Take();
+        }
+        SlowText.Text = slow; RepeatText.Text = rep; BgBadge.Text = badge; BgBadgeBox.Visibility = badgeVis;
+        foreach (var (b, w) in weights) if (w == DependencyProperty.UnsetValue) b.ClearValue(FontWeightProperty); else b.FontWeight = (FontWeight)w;
+        for (int c = 0; c < widest.Length; c++) NavGrid.ColumnDefinitions[c].Width = new GridLength(Math.Ceiling(widest[c]));
+    }
+
     void Library_Click(object s, RoutedEventArgs e) => ShowLibrary();
     public void ShowLibrary()
     {
@@ -2012,9 +2090,19 @@ public partial class MainWindow : Window
     }
     void ApplyOpenAt()
     {
+        if (_next is { } play)   // 연속 재생 / 이전·다음 영상: keep playing, or stay paused if it was paused
+        {
+            _next = null;
+            if (play) { _holdPaused = false; _playNext = true; }
+            else { _holdPaused = true; _playNext = false; if (_resumeAt < 0) _resumeAt = 0; }
+        }
         if (_openAt < 0) return;
         _resumeAt = Math.Max(0, _openAt - 0.5); _holdPaused = true; _openAt = -1;
     }
+    /// <summary>Modifier keys for the window's key handler (a test seam: Keyboard.Modifiers reads the physical keyboard).</summary>
+    internal static Func<ModifierKeys> Mods = () => Keyboard.Modifiers;
+    bool? _next;       // set by NextVideo for the open it starts: true = play, false = open paused
+    bool _playNext;    // that open must start playing even if the player still reports the last video's position
     void DictClose_Click(object s, RoutedEventArgs e) { DictPanel.Visibility = Visibility.Collapsed; _settings.DictOpen = false; _settings.Save(); }
     void DictBox_KeyDown(object s, KeyEventArgs e)
     {
@@ -2153,8 +2241,9 @@ public partial class MainWindow : Window
     {
         if (Keyboard.FocusedElement is TextBox) return;          // typing a URL
         var k = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;   // works with the Korean IME on
-        if (Keyboard.Modifiers == ModifierKeys.Shift && k is Key.Left or Key.Right) { NextVideo(k == Key.Right ? 1 : -1, wrap: false); e.Handled = true; return; }
-        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        if (k == Key.Enter && _linkOffered && Mods() == ModifierKeys.None) { OpenUrlBox(); e.Handled = true; return; }   // a link offered from Chrome or the clipboard
+        if (Mods() == ModifierKeys.Shift && k is Key.Left or Key.Right) { NextVideo(k == Key.Right ? 1 : -1, ListWraps); e.Handled = true; return; }
+        if (Mods() != ModifierKeys.None) return;
         if (HandleKey(k)) e.Handled = true;
     }
 
@@ -2224,6 +2313,7 @@ public partial class MainWindow : Window
             _pauseOnOpen = false;
             if (_resumeAt >= 0 && _holdPaused) { _holdPaused = false; ShowResumeNotice(_resumeAt); Player.Pause(); _local.MarkPaused(); _local.Seek(_resumeAt); }
             else if (_resumeAt >= 0) { ShowResumeNotice(_resumeAt); _local.Seek(_resumeAt); _local.Play(); }
+            else if (_playNext) { _playNext = false; _local.Seek(0); _local.Play(); }
             else { Player.Pause(); _local.MarkPaused(); _local.Seek(0); }
         }
         if (Environment.GetEnvironmentVariable("EP_AUTOTEST") == "1")
@@ -2238,7 +2328,7 @@ public partial class MainWindow : Window
     {
         SaveHistory(force: true);
         if (_loop && _target >= 0 || _settings.RepeatMode == 2) { VideoEnded(); return; }
-        if (_settings.RepeatMode is 1 or 3 && NextVideo(1, wrap: _settings.RepeatMode == 3)) return;   // a file in a library list
+        if (_settings.RepeatMode is 1 or 3 && NextVideo(1, wrap: _settings.RepeatMode == 3, play: true)) return;   // a file in a library list
         _local.Pause(); _local.Seek(0); _target = -1;
     }
     void Player_MediaFailed(object s, ExceptionRoutedEventArgs e)
