@@ -46,6 +46,9 @@
     <TextBlock x:Name="KeyHint" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
     <CheckBox x:Name="ClearKey" Content="저장된 API 키 지우기" Margin="0,6,0,0"/>
 
+    <TextBlock Style="{StaticResource Head}" Text="자막 목록"/>
+    <CheckBox x:Name="ScrollChk" Content="스크롤 이동 (현재 대사를 가운데로)"/>
+
     <TextBlock Style="{StaticResource Head}" Text="업데이트"/>
     <DockPanel>
       <Button DockPanel.Dock="Right" x:Name="BCheckUpd" Content="업데이트 확인" Click="CheckUpdate_Click" Margin="6,0,0,0"/>

@@ -986,7 +986,30 @@ public partial class MainWindow : Window
         if (i == _cur) return;
         _cur = i;
         CueList.SelectedIndex = i;
-        if (i >= 0) CueList.ScrollIntoView(_cues[i]);
+        if (i >= 0 && _settings.AutoScroll) CenterCue(i);
+    }
+
+    ScrollViewer? _cueSv;
+    void CenterCue(int i)
+    {
+        _cueSv ??= FindChild<ScrollViewer>(CueList);
+        CueList.ScrollIntoView(_cues[i]);
+        if (_cueSv == null) return;
+        CueList.UpdateLayout();
+        if (CueList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement c || !c.IsDescendantOf(_cueSv)) return;
+        double y = c.TransformToAncestor(_cueSv).Transform(new Point(0, 0)).Y;
+        _cueSv.ScrollToVerticalOffset(_cueSv.VerticalOffset + y + c.ActualHeight / 2 - _cueSv.ViewportHeight / 2);
+    }
+
+    static T? FindChild<T>(DependencyObject d) where T : DependencyObject
+    {
+        for (int k = 0; k < VisualTreeHelper.GetChildrenCount(d); k++)
+        {
+            var ch = VisualTreeHelper.GetChild(d, k);
+            if (ch is T t) return t;
+            if (FindChild<T>(ch) is { } r) return r;
+        }
+        return null;
     }
 
     int Ref() => LastBefore(Now);

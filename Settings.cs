@@ -63,6 +63,7 @@ public sealed class AppSettings
     /// <summary>Engines with a zero-cost usage source (Claude, Antigravity, Codex).</summary>
     [JsonIgnore] public bool ShowsUsage => Backend is "cli" or "agy" or "codex";
     public bool CheckUpdates { get; set; } = true;
+    public bool AutoScroll { get; set; } = true;
     /// <summary>How many translation jobs may run at the same time (1–8).</summary>
     public int MaxConcurrent { get; set; } = 3;
     public DateTime LastUpdateCheck { get; set; }

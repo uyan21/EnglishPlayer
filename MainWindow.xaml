@@ -180,7 +180,7 @@
         </Border>
         <ListBox x:Name="CueList" Background="Transparent" BorderThickness="0" Focusable="False"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
                  PreviewMouseLeftButtonUp="CueList_Click">
           <ListBox.ItemContainerStyle>
             <Style TargetType="ListBoxItem">
