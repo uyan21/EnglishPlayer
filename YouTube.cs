@@ -60,17 +60,19 @@ public static class YouTube
     static string FragPath(string id) => Path.Combine(CacheDir(id), "fragments.json");
     static string StatePath(string id) => Path.Combine(CacheDir(id), "cues.json");
 
+    /// <summary>Path inside the cache folder without creating the folder (reads must not leave empty folders behind).</summary>
+    static string Peek(string id, string file) => Path.Combine(Util.LocalData, "yt", id, file);
     public static VideoMeta? LoadMeta(string id)
     {
-        try { return JsonSerializer.Deserialize<VideoMeta>(File.ReadAllText(MetaPath(id))); } catch { return null; }
+        try { return JsonSerializer.Deserialize<VideoMeta>(File.ReadAllText(Peek(id, "meta.json"))); } catch { return null; }
     }
     public static List<Fragment>? LoadFragments(string id)
     {
-        try { return JsonSerializer.Deserialize<List<Fragment>>(File.ReadAllText(FragPath(id))); } catch { return null; }
+        try { return JsonSerializer.Deserialize<List<Fragment>>(File.ReadAllText(Peek(id, "fragments.json"))); } catch { return null; }
     }
     public static TranslationState? LoadState(string id)
     {
-        try { return JsonSerializer.Deserialize<TranslationState>(File.ReadAllText(StatePath(id))); } catch { return null; }
+        try { return JsonSerializer.Deserialize<TranslationState>(File.ReadAllText(Peek(id, "cues.json"))); } catch { return null; }
     }
     /// <summary>Fully translated in the cache (checked without creating the cache folder).</summary>
     public static bool IsTranslated(string id) => File.Exists(Path.Combine(Util.LocalData, "yt", id, "cues.json")) && LoadState(id)?.Complete == true;

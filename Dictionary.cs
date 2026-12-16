@@ -28,6 +28,11 @@ public static class NaverDict
 
     static readonly HashSet<string> Fillers = new(StringComparer.OrdinalIgnoreCase)
         { "this", "that", "these", "those", "the", "a", "an", "my", "your", "his", "her", "its", "our", "their", "it", "him", "them", "me", "us", "some", "any" };
+    static readonly HashSet<string> Small = new(StringComparer.OrdinalIgnoreCase)
+        { "to", "of", "in", "on", "at", "for", "with", "by", "from", "and", "or", "but", "so", "is", "are", "was", "were", "be", "been", "am",
+          "i", "you", "he", "she", "we", "they", "do", "does", "did", "not", "no", "'s", "s" };
+    /// <summary>Words not worth their own line when a phrase is split into words (the, a, to, of, you…).</summary>
+    public static bool IsFiller(string w) => Fillers.Contains(w) || Small.Contains(w);
 
     /// <summary>Forms to look up: as written, dictionary forms (pulling this crap → pull this crap), without object words (→ pull crap).</summary>
     public static List<string> Variants(string text)

@@ -78,6 +78,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) => { MeasureNav(); FitNav(); };
         NavGrid.SizeChanged += (_, e) => { if (e.WidthChanged) FitNav(); };
         PreviewMouseDown += Window_PreviewMouseDown;
+        Seek.SizeChanged += (_, _) => PlaceAbMarks();
         if (_settings.DictOpen && _settings.DictWord.Length > 0) Loaded += (_, _) => LookUp(_settings.DictWord, null, restore: true);
         _loadingVol = true; VolSlider.Value = _settings.Volume; _loadingVol = false;
         ShowRepeat();
@@ -220,6 +221,7 @@ public partial class MainWindow : Window
         SaveHistory();
         CancelJob();
         _autoHold = false; _playNext = false;   // set again by the open that follows
+        ClearAb(); _lastCueClick = -1;
         FocusPlayer();
         Dispatcher.BeginInvoke(FocusPlayer, DispatcherPriority.ApplicationIdle);   // after a closing dialog hands focus back
         _cur = _target = -1;   // 한 문장 반복 stays on: it picks up the first line played in the next video
@@ -279,6 +281,7 @@ public partial class MainWindow : Window
         StatusText.Text = "";
 
         _histKey = "file:" + Path.GetFullPath(path).ToLowerInvariant();
+        _forgotten.Remove(_histKey);
         _hist = HistoryStore.Find(_histKey) ?? new HistoryEntry { Key = _histKey, Kind = "file", Source = Path.GetFullPath(path) };
         _hist.Title = Path.GetFileNameWithoutExtension(path);
         _resumeAt = ResumePoint(_hist);
@@ -374,6 +377,7 @@ public partial class MainWindow : Window
         Title = $"{BaseTitle} — 유튜브";
 
         _histKey = "yt:" + id;
+        _forgotten.Remove(_histKey);
         _hist = HistoryStore.Find(_histKey) ?? new HistoryEntry { Key = _histKey, Kind = "youtube", VideoId = id, Source = "https://www.youtube.com/watch?v=" + id };
         if (_hist.PlaylistId == null && PlaylistStore.FindFor(id) is { } inPl) { _hist.PlaylistId = inPl.id; _hist.PlaylistIndex = inPl.index; }
         var cachedMeta = YouTube.LoadMeta(id);
@@ -1218,6 +1222,36 @@ public partial class MainWindow : Window
 
     public void BgPlay(BgEntry e) => _ = OpenYouTubeAsync(e.Id);
 
+    /// <summary>History keys deleted from 라이브러리 while their video is on screen: not saved again until reopened.</summary>
+    readonly HashSet<string> _forgotten = new();
+
+    /// <summary>
+    /// 라이브러리 delete: stops any background job, then removes the 번역 기록 entries and, for YouTube videos,
+    /// the whole cache folder (captions, translation, meta). Local media and their .srt files are left alone.
+    /// </summary>
+    public void DeleteVideos(IReadOnlyCollection<string> ytIds, IReadOnlyCollection<string> historyKeys)
+    {
+        foreach (var id in ytIds)
+        {
+            if (TransJobs.Entries.FirstOrDefault(x => x.Id == id) is { } e) { BgCancel(e); TransJobs.Entries.Remove(e); }
+            else BgStore.Remove(id);
+            TransJobs.Find(id)?.Cts.Cancel();
+        }
+        var keys = historyKeys.Concat(ytIds.Select(id => "yt:" + id)).Distinct().ToList();
+        foreach (var k in keys) _forgotten.Add(k);
+        HistoryStore.DeleteMany(keys);
+        void Wipe()
+        {
+            foreach (var id in ytIds)
+                try { var d = Path.Combine(Util.LocalData, "yt", id); if (Directory.Exists(d)) Directory.Delete(d, true); }
+                catch (Exception ex) { Log($"delete cache {id}: {ex.Message}"); }
+        }
+        Wipe();
+        _ = Task.Delay(2500).ContinueWith(_ => Wipe());   // a cancelled job may still write its last state
+        Log($"library delete: {ytIds.Count} videos, {keys.Count} history entries");
+        TransJobs.Raise();
+    }
+
     public void BgCancel(BgEntry e)
     {
         BgStore.Remove(e.Id);
@@ -1292,6 +1326,8 @@ public partial class MainWindow : Window
         foreach (var c in list) c.KoVisibility = _showKo ? Visibility.Visible : Visibility.Hidden;
         _cues = list;
         _cur = -1;
+        if (_abA >= _cues.Count || _abB >= _cues.Count) { _abA = _abB = -1; }   // a different set of lines
+        ShowAb();
         CueList.ItemsSource = _cues;
     }
 
@@ -1399,6 +1435,13 @@ public partial class MainWindow : Window
         if (_media == null) return;
         if (_autoHold && _media == _yt && _yt.Ready && _yt.IsPlaying) _yt.Pause();   // YouTube started on its own
         double t = Now;
+        if (AbOn && _abB < _cues.Count && t >= _cues[_abB].E + Post)   // 구간 반복: back to A
+        {
+            if (_stopEach && Playing) Pause();   // 문장 멈춤 also stops after the last line of the range
+            _target = -1;
+            _media.Seek(Math.Max(0, _cues[_abA].S - Pre)); RespectGapAt(_cues[_abA].S);
+            return;
+        }
         if (_target >= 0 && _target < _cues.Count && t >= _cues[_target].E + Post)
         {
             if (_loop) { _media.Seek(Math.Max(0, _cues[_target].S - Pre)); return; }
@@ -1406,6 +1449,7 @@ public partial class MainWindow : Window
             _target = -1;
         }
         int i = IdxAt(t);
+        if (AbOn && i >= 0 && (i < _abA || i > _abB)) i = Math.Clamp(i, _abA, _abB);   // overlapping neighbours at the edges of 구간 반복
         bool pending = i >= 0 && _cues[i].Pending;
         bool noise = i >= 0 && _cues[i].Noise;
         SubEn.Text = i >= 0 && (_showEn || noise) ? _cues[i].En : "";   // noise: "♪" or sound tags like "[Music]"
@@ -1461,8 +1505,8 @@ public partial class MainWindow : Window
     }
 
     int Ref() => LastBefore(Now);
-    void Prev() { int c = Ref(); Go(SkipNoise(IdxAt(Now) >= 0 || _target == c ? c - 1 : c, -1)); }
-    void Next() => Go(SkipNoise(Ref() + 1, +1));
+    void Prev() { int c = Ref(); int k = SkipNoise(IdxAt(Now) >= 0 || _target == c ? c - 1 : c, -1); Go(AbOn && (k < _abA || k > _abB) ? _abB : k); }
+    void Next() { int k = SkipNoise(Ref() + 1, +1); Go(AbOn && (k > _abB || k < _abA) ? _abA : k); }   // 구간 반복: ←/→ go round inside the range
 
     /// <summary>←/→ jump over ♪ (music/noise) cues.</summary>
     int SkipNoise(int k, int dir)
@@ -1473,14 +1517,14 @@ public partial class MainWindow : Window
     }
     void Rep() => Go(Math.Max(0, Ref()));
     void TogglePlay() { if (Playing) Pause(); else Play(); }
-    void FromStart() { NoticeBar.Visibility = Visibility.Collapsed; _resumeAt = -1; _target = -1; _media?.Seek(0); RespectGapAt(0); Play(); }
+    void FromStart() { ClearAb(); NoticeBar.Visibility = Visibility.Collapsed; _resumeAt = -1; _target = -1; _media?.Seek(0); RespectGapAt(0); Play(); }
 
     // =====================================================================
     //  History
     // =====================================================================
     void SaveHistory(bool force = false)
     {
-        if (_hist == null || _media == null) return;
+        if (_hist == null || _media == null || _forgotten.Contains(_hist.Key)) return;
         double t = Now;
         if (!force && t < 0.5 && _hist.LastPos <= 0) return;
         _lastHistSave = Environment.TickCount64 / 1000.0;
@@ -1517,9 +1561,70 @@ public partial class MainWindow : Window
     void Next_Click(object s, RoutedEventArgs e) => Next();
     void Rep_Click(object s, RoutedEventArgs e) => Rep();
     void Play_Click(object s, RoutedEventArgs e) => TogglePlay();
+    // ---------- 구간 반복 (A-B) ----------
+    static readonly string[] AbLabels = ["구간 반복", "구간 A", "구간 반복"];   // on = the same label, lit (keeps the button narrow enough for the shortcut letters)
+    int _abA = -1, _abB = -1;   // sentence indexes; A set and B not yet = waiting for the second press
+    int _lastCueClick = -1;
+    bool AbOn => _abA >= 0 && _abB >= 0 && _abA < _cues.Count;
+
+    /// <summary>Q / [구간 반복]: 1st = A at the start of the sentence on screen, 2nd = B at the end of the sentence on screen, 3rd = off.</summary>
+    void Ab_Click(object s, RoutedEventArgs e)
+    {
+        if (_cues.Count == 0 || _media == null) return;
+        int c = Math.Clamp(Ref(), 0, _cues.Count - 1);
+        if (AbOn) { ClearAb(); SetStatus("구간 반복 끔"); return; }
+        if (_abA < 0)
+        {
+            _abA = c; _abB = -1;
+            if (_loop) { _loop = false; SetOn(BLoop, false); _settings.LoopLine = false; _settings.Save(); _target = -1; }
+            ShowAb();
+            SetStatus($"구간 A: {Util.Fmt(_cues[c].S)}. 끝낼 문장에서 한 번 더 누르세요");
+            return;
+        }
+        SetAb(Math.Min(_abA, c), Math.Max(_abA, c));
+        if (IdxAt(Now) is int i && (i < _abA || i > _abB)) Go(_abA);
+    }
+    void SetAb(int a, int b)
+    {
+        _abA = a; _abB = b;
+        if (_loop) { _loop = false; SetOn(BLoop, false); _settings.LoopLine = false; _settings.Save(); }
+        _target = -1;
+        ShowAb();
+        SetStatus($"구간 반복: {Util.Fmt(_cues[a].S)} ~ {Util.Fmt(_cues[b].E)} (문장 {b - a + 1}개)");
+    }
+    void ClearAb()
+    {
+        if (_abA < 0 && _abB < 0) return;
+        _abA = _abB = -1;
+        ShowAb();
+    }
+    void ShowAb()
+    {
+        AbText.Text = AbOn ? AbLabels[2] : _abA >= 0 ? AbLabels[1] : AbLabels[0];
+        SetOn(BAb, _abA >= 0);
+        for (int k = 0; k < _cues.Count; k++) _cues[k].InLoop = AbOn && k >= _abA && k <= _abB || !AbOn && k == _abA;
+        PlaceAbMarks();
+    }
+    /// <summary>A and B on the seek bar (the track runs between the thumb's half widths).</summary>
+    void PlaceAbMarks()
+    {
+        double dur = _media?.Duration ?? 0;
+        if (_abA < 0 || _abA >= _cues.Count || dur <= 0 || Seek.ActualWidth <= 0) { AbMarks.Visibility = Visibility.Collapsed; return; }
+        const double inset = 5.5;
+        double w = Seek.ActualWidth - 2 * inset, y = Seek.ActualHeight / 2;
+        double X(double t) => inset + Math.Clamp(t / dur, 0, 1) * w;
+        double xa = X(_cues[_abA].S), xb = AbOn ? X(_cues[_abB].E) : xa;
+        Canvas.SetLeft(AbBand, xa); Canvas.SetTop(AbBand, y - 3); AbBand.Width = Math.Max(2, xb - xa);
+        Canvas.SetLeft(AbMarkA, xa - 3); Canvas.SetTop(AbMarkA, y - 18);
+        Canvas.SetLeft(AbMarkB, xb - 3); Canvas.SetTop(AbMarkB, y - 18);
+        AbMarkB.Visibility = AbOn ? Visibility.Visible : Visibility.Collapsed;
+        AbMarks.Visibility = Visibility.Visible;
+    }
+
     void Loop_Click(object s, RoutedEventArgs e)
     {
         _loop = !_loop; SetOn(BLoop, _loop);
+        if (_loop) ClearAb();   // 한 문장 반복 and 구간 반복 are one or the other
         _settings.LoopLine = _loop; _settings.Save();
         if (_loop && _target < 0 && _cues.Count > 0) _target = Math.Max(0, Ref());
     }
@@ -1537,7 +1642,7 @@ public partial class MainWindow : Window
     /// <summary>While playing: from a ≥ 3 s stretch without dialogue, or a music / sound-tag row, to 0.3 s before the next line.</summary>
     void SkipSilence(double t, int i)
     {
-        if (!_settings.SkipSilence || _media == null || !Playing || _dragging || _autoHold || _loop || _cues.Count == 0) return;
+        if (!_settings.SkipSilence || _media == null || !Playing || _dragging || _autoHold || _loop || AbOn || _cues.Count == 0) return;
         if (_stopEach && _target >= 0) return;   // waiting at the end of a line
         if (i >= 0 && !_cues[i].Noise) { _respectNext = -1; return; }   // dialogue
         int n = NextSpeech(t);
@@ -1642,6 +1747,7 @@ public partial class MainWindow : Window
     {
         if (_media == null) return;
         if (_loop && _target >= 0 && _target < _cues.Count) { Go(_target); return; }   // 한 문장 반복 on the last line
+        if (AbOn) { Go(_abA); return; }   // 구간 반복 that runs to the end of the video: no next video
         switch (_settings.RepeatMode)
         {
             case 2: _target = -1; _media.Seek(0); RespectGapAt(0); Play(); return;
@@ -1881,7 +1987,21 @@ public partial class MainWindow : Window
     {
         if (WordUp(e)) return;   // a word or a dragged phrase of the English line: looked up, no seek
         if (ItemsControl.ContainerFromElement(CueList, (DependencyObject)e.OriginalSource) is ListBoxItem item)
-            Go(CueList.ItemContainerGenerator.IndexFromContainer(item));
+        {
+            int i = CueList.ItemContainerGenerator.IndexFromContainer(item);
+            if (Mods() == ModifierKeys.Shift && _cues.Count > 0)   // Shift+click: from the line clicked before (or on screen) to this one
+            {
+                int from = _lastCueClick >= 0 && _lastCueClick < _cues.Count ? _lastCueClick : Math.Max(0, Ref());
+                SetAb(Math.Min(from, i), Math.Max(from, i));
+                Go(_abA);
+            }
+            else
+            {
+                if (AbOn && (i < _abA || i > _abB)) ClearAb();
+                _lastCueClick = i;
+                Go(i);
+            }
+        }
         e.Handled = true;
     }
     void Video_Click(object s, MouseButtonEventArgs e) => TogglePlay();
@@ -1948,8 +2068,7 @@ public partial class MainWindow : Window
         DictBody.Inlines.Clear();
         if (e == null)
         {
-            if (restore) { DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush }); return; }
-            await ExplainInPanel(word, ctx, seq);   // a phrase or sentence the dictionary doesn't have
+            await NoEntry(word, ctx, seq);   // a phrase or sentence the dictionary doesn't have: each word's meaning + [AI 풀이]
             return;
         }
         DictWord.Text = e.Word; DictPhon.Text = e.Phonetic ?? ""; DictFreq.Text = "   " + WordFreq.Label(e.Word);
@@ -1992,6 +2111,74 @@ public partial class MainWindow : Window
         return MakeBackend(be, be == "api" ? AppSettings.Models[0] : AppSettings.ModelsFor(be)[0], out p);
     }
 
+    /// <summary>
+    /// No dictionary entry: each word's short meaning (particular → 특정한 · occasion → 경우, 때) and an [AI 풀이] button.
+    /// The AI is only called on that button (an explanation already made for this line is shown right away).
+    /// </summary>
+    async Task NoEntry(string text, VocabCtx? ctx, int seq, string? note = null)
+    {
+        DictBody.Inlines.Clear();
+        if (note != null) { DictBody.Inlines.Add(new System.Windows.Documents.Run(note) { Foreground = DimBrush }); DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); }
+        if (Explainer.Cached(text, ctx?.En) != null && note == null) { await ExplainInPanel(text, ctx, seq); return; }
+        var words = System.Text.RegularExpressions.Regex.Matches(text, @"[A-Za-z][A-Za-z'’\-]*").Select(m => m.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var shown = words.Count > 1 ? words.Where(w => !NaverDict.IsFiller(w)).Take(8).ToList() : [];
+        var parts = new List<(string w, string mean)>();
+        if (shown.Count > 0)
+        {
+            var found = await Task.WhenAll(shown.Select(async w =>
+            {
+                try
+                {
+                    var lw = w.ToLowerInvariant();
+                    foreach (var v in new[] { WordFreq.Lemma(lw), lw.EndsWith('s') && !lw.EndsWith("ss") ? lw[..^1] : lw, lw }.Distinct())
+                        if (await NaverDict.LookUpBestAsync(v) is { } hit && hit.Senses.SelectMany(x => x.Means).Any(x => ShortMeaning(x).Length > 0)) return hit;
+                    return null;
+                }
+                catch { return null; }
+            }));
+            if (seq != _dictSeq) return;
+            for (int i = 0; i < shown.Count; i++)
+                if (found[i] is { } f && f.Senses.SelectMany(x => x.Means).Select(ShortMeaning).Where(x => x.Length > 0).Distinct().Take(2).ToList() is { Count: > 0 } ms)
+                    parts.Add((f.Word, string.Join(", ", ms)));
+        }
+        if (parts.Count > 0)
+        {
+            for (int i = 0; i < parts.Count; i++)
+            {
+                if (i > 0) DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+                var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(parts[i].w)) { Foreground = OnBg, TextDecorations = null, Cursor = Cursors.Hand, ToolTip = parts[i].w + " 찾기" };
+                string w = parts[i].w;
+                link.Click += (_, _) => LookUp(w, ctx);
+                DictBody.Inlines.Add(link);
+                DictBody.Inlines.Add(new System.Windows.Documents.Run(" → " + parts[i].mean));
+            }
+        }
+        else if (note == null) DictBody.Inlines.Add(new System.Windows.Documents.Run("사전에 없는 말이에요") { Foreground = DimBrush });
+        // [AI 풀이]: a phrase, or a single word that is English (not a typo or a name)
+        bool worth = text.Trim().Contains(' ') || WordFreq.Rank(text) != int.MaxValue;
+        if (!worth) return;
+        bool can = Explainer.Override != null || ExplainBackend() != null;
+        var b = new Button
+        {
+            Content = "AI 풀이", Padding = new Thickness(10, 1, 10, 1), Margin = new Thickness(0, 6, 0, 0), FontSize = 12, Focusable = false,
+            IsEnabled = can, ToolTip = can ? "이 대사 속 뜻을 AI가 짧게 풀이 (설정의 번역 엔진 사용)" : "쓸 수 있는 AI 엔진이 없어요 (설정에서 로그인)",
+        };
+        ToolTipService.SetShowOnDisabled(b, true);
+        b.Click += async (_, _) => { if (seq == _dictSeq) await ExplainInPanel(text, ctx, seq); };
+        DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+        DictBody.Inlines.Add(new System.Windows.Documents.InlineUIContainer(b) { BaselineAlignment = BaselineAlignment.Center });
+    }
+
+    /// <summary>A dictionary meaning cut to its core: "(어떤 일이 일어나는 특정한) 때, 경우" → "때".</summary>
+    static string ShortMeaning(string m)
+    {
+        m = System.Text.RegularExpressions.Regex.Replace(m, @"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}|=\S+|\.\.\.|…", " ");
+        m = m.Split([',', ';', '/', '.'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault(x => x.Any(char.IsLetter)) ?? "";
+        m = System.Text.RegularExpressions.Regex.Replace(m, @"\s+", " ").Trim(' ', '·', '-', '~');
+        return m.Length > 12 ? m[..12] + "…" : m;
+    }
+
     async Task ExplainInPanel(string phrase, VocabCtx? ctx, int seq)
     {
         var label = new System.Windows.Documents.Run("AI 풀이") { Foreground = OnBg, FontSize = 12 };
@@ -2001,13 +2188,10 @@ public partial class MainWindow : Window
         Explanation? x = null;
         try
         {
-            // a single "word" that isn't English (typo, name) is not worth a call
-            bool worth = phrase.Trim().Contains(' ') || WordFreq.Rank(phrase) != int.MaxValue;
-            var be = worth && Explainer.Override == null && Explainer.Cached(phrase, ctx?.En) == null ? ExplainBackend() : null;
-            if (!worth || be == null && Explainer.Override == null && Explainer.Cached(phrase, ctx?.En) == null)
+            var be = Explainer.Override == null && Explainer.Cached(phrase, ctx?.En) == null ? ExplainBackend() : null;
+            if (be == null && Explainer.Override == null && Explainer.Cached(phrase, ctx?.En) == null)
             {
-                if (seq != _dictSeq) return;
-                DictBody.Inlines.Clear(); DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush });
+                if (seq == _dictSeq) await NoEntry(phrase, ctx, seq, "쓸 수 있는 AI 엔진이 없어요 (설정에서 로그인)");
                 return;
             }
             var sw = Stopwatch.StartNew();
@@ -2016,8 +2200,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) { Log("AI 풀이: " + ex.Message); }
         if (seq != _dictSeq) return;
+        if (x == null) { await NoEntry(phrase, ctx, seq, "AI 풀이를 받지 못했어요. 잠시 뒤 다시 눌러 보세요"); return; }
         DictBody.Inlines.Clear();
-        if (x == null) { DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush }); return; }
         DictBody.Inlines.Add(label); DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
         DictBody.Inlines.Add(new System.Windows.Documents.Run(x.Meaning));
         if (x.Nuance.Length > 0) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run(x.Nuance) { Foreground = DimBrush }); }
@@ -2045,7 +2229,7 @@ public partial class MainWindow : Window
     /// </summary>
     // density steps in order of preference: the shortcut letters go last
     static readonly (double font, double pad, bool keys)[] NavSteps = [(14, 10, true), (13, 8, true), (12, 6, true), (11.5, 5, true), (11, 4, true), (12, 6, false), (11, 5, false), (10, 4, false)];
-    (double left, double right)[]? _navNeed;
+    double[][]? _navNeed;   // [step][column]: the widest label each column can show at that step
     int _navStep = -1;
     List<Button> NavButtons => NavGrid.Children.OfType<Button>().ToList();
 
@@ -2073,42 +2257,48 @@ public partial class MainWindow : Window
     {
         var buttons = NavButtons;
         var weights = buttons.ToDictionary(b => b, b => b.ReadLocalValue(FontWeightProperty));
-        string slow = SlowText.Text, rep = RepeatText.Text;
-        _navNeed = new (double, double)[NavSteps.Length];
+        string slow = SlowText.Text, rep = RepeatText.Text, ab = AbText.Text;
+        int cols = NavGrid.ColumnDefinitions.Count;
+        _navNeed = new double[NavSteps.Length][];
         for (int k = 0; k < NavSteps.Length; k++)
         {
             ApplyNavStep(k);
-            double left = 0, right = 0;
+            var need = new double[cols];
             for (int i = 0; i < Math.Max(Rates.Length, RepeatLabels.Length); i++)
             {
                 SlowText.Text = i == 0 || i >= Rates.Length ? "느리게" : $"느리게 {Rates[i]:0.##}×";
                 RepeatText.Text = RepeatLabels[Math.Min(i, RepeatLabels.Length - 1)];
+                AbText.Text = AbLabels[Math.Min(i, AbLabels.Length - 1)];
                 foreach (var bold in new[] { false, true })   // a toggled-on button is bold, and wider
                     foreach (var b in buttons)
                     {
                         b.FontWeight = bold ? FontWeights.Bold : FontWeights.Normal;
                         foreach (var d in FindAll<FrameworkElement>(b).Prepend(b)) d.InvalidateMeasure();
                         b.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                        double w = b.DesiredSize.Width / Grid.GetColumnSpan(b);
-                        if (Grid.GetColumn(b) < 3) left = Math.Max(left, w); else right = Math.Max(right, w);
+                        int span = Grid.GetColumnSpan(b);
+                        for (int c = Grid.GetColumn(b); c < Grid.GetColumn(b) + span; c++) need[c] = Math.Max(need[c], b.DesiredSize.Width / span);
                     }
             }
-            _navNeed[k] = (left, right);
+            _navNeed[k] = need;
         }
-        SlowText.Text = slow; RepeatText.Text = rep;
+        SlowText.Text = slow; RepeatText.Text = rep; AbText.Text = ab;
         foreach (var (b, w) in weights) if (w == DependencyProperty.UnsetValue) b.ClearValue(FontWeightProperty); else b.FontWeight = (FontWeight)w;
     }
 
     void FitNav()
     {
         if (_navNeed == null || NavGrid.ActualWidth <= 0) return;
-        double avail = NavGrid.ActualWidth - NavGrid.ColumnDefinitions[3].Width.Value;
+        const int gap = 3;   // the narrow column between the two blocks
+        double avail = NavGrid.ActualWidth - NavGrid.ColumnDefinitions[gap].Width.Value;
+        // equal columns in each block when they fit, else columns as wide as their labels; then a smaller step
+        double Equal(double[] n) => 3 * n.Take(gap).Max() + 2 * n.Skip(gap + 1).Max();
         int k = 0;
-        while (k < NavSteps.Length - 1 && 3 * _navNeed[k].left + 2 * _navNeed[k].right > avail) k++;
+        while (k < NavSteps.Length - 1 && _navNeed[k].Sum() > avail) k++;
         if (k != _navStep) ApplyNavStep(k);
-        var (l, r) = _navNeed[k];
-        for (int c = 0; c < 3; c++) NavGrid.ColumnDefinitions[c].Width = new GridLength(l, GridUnitType.Star);
-        for (int c = 4; c < 6; c++) NavGrid.ColumnDefinitions[c].Width = new GridLength(r, GridUnitType.Star);
+        var need = _navNeed[k];
+        bool equal = Equal(need) <= avail;
+        for (int c = 0; c < NavGrid.ColumnDefinitions.Count; c++)
+            if (c != gap) NavGrid.ColumnDefinitions[c].Width = new GridLength(Math.Max(1, equal ? (c < gap ? need.Take(gap).Max() : need.Skip(gap + 1).Max()) : need[c]), GridUnitType.Star);
     }
 
     static IEnumerable<T> FindAll<T>(DependencyObject root) where T : DependencyObject
@@ -2282,7 +2472,7 @@ public partial class MainWindow : Window
             Key.K => () => Ko_Click(this, new()), Key.O => () => Open_Click(this, new()),
             Key.H => () => History_Click(this, new()), Key.B => ShowBackgroundWindow,
             Key.Up => () => StepVolume(5), Key.Down => () => StepVolume(-5), Key.M => ToggleMute,
-            Key.G => ToggleSkipSilence, Key.A => () => Repeat_Click(this, new()), Key.V => () => ShowVocab(), Key.Y => ShowLibrary,
+            Key.G => ToggleSkipSilence, Key.A => () => Repeat_Click(this, new()), Key.V => () => ShowVocab(), Key.Y => ShowLibrary, Key.Q => () => Ab_Click(this, new()),
             _ => null,
         };
         a?.Invoke();
@@ -2344,6 +2534,7 @@ public partial class MainWindow : Window
     void EndSeekDrag()
     {
         _dragging = false; _target = -1;
+        if (AbOn && (Seek.Value < _cues[_abA].S - Pre - 0.5 || Seek.Value > _cues[_abB].E + Post + 0.5)) ClearAb();   // left the range
         if (Seek.IsMouseCaptured) Seek.ReleaseMouseCapture();
         _media?.Seek(Seek.Value);
         RespectGapAt(Seek.Value);
@@ -2379,7 +2570,7 @@ public partial class MainWindow : Window
     void Player_MediaEnded(object s, RoutedEventArgs e)
     {
         SaveHistory(force: true);
-        if (_loop && _target >= 0 || _settings.RepeatMode == 2) { VideoEnded(); return; }
+        if (_loop && _target >= 0 || AbOn || _settings.RepeatMode == 2) { VideoEnded(); return; }
         if (_settings.RepeatMode is 1 or 3 && NextVideo(1, wrap: _settings.RepeatMode == 3, play: true)) return;   // a file in a library list
         _local.Pause(); _local.Seek(0); _target = -1;
     }

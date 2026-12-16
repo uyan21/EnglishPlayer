@@ -91,7 +91,11 @@ public static class LibraryData
             {
                 var ko = Path.Combine(dir, "ko.srt");
                 var koTime = File.GetLastWriteTimeUtc(ko);   // 1601 when missing: one call instead of Exists + time
-                if (koTime.Year < 2000) continue;
+                if (koTime.Year < 2000)
+                {
+                    try { if (Directory.GetCreationTimeUtc(dir) < DateTime.UtcNow.AddMinutes(-10) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir); } catch { }   // old empty leftovers (1.3.0 made them on reads); new ones may be a download starting
+                    continue;
+                }
                 var id = Path.GetFileName(dir);
                 VideoMeta? m;
                 lock (MetaCache)

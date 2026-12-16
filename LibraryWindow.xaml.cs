@@ -69,7 +69,7 @@ public partial class LibraryWindow : Window
         if (!_loaded) return;
         var keep = List.SelectedItems.Cast<LibRow>().Select(KeyOf).ToHashSet();
         _sections.Clear();
-        var inPlaylist = new HashSet<string>();
+        var inPlaylist = new HashSet<string>(Courses.All.SelectMany(c => c.Videos).Select(v => v.Id));   // course videos live in 학습 코스, not again under 채널별
 
         // 학습 코스
         var course = new SectionRow { Key = "sec:course", Title = "학습 코스" };
@@ -252,6 +252,10 @@ public partial class LibraryWindow : Window
     {
         int n = SelectedVideos.Count;
         BNewList.IsEnabled = BAddList.IsEnabled = n > 0;
+        var vids = List.SelectedItems.OfType<VideoRow>().ToList();
+        bool onlyList = vids.Count > 0 && vids.All(v => v.ListId != null);
+        BDelete.Content = onlyList ? "목록에서 빼기 (Del)" : "삭제 (Del)";
+        BDelete.IsEnabled = onlyList || vids.Any(v => v.ListId == null && v.V.Translated) || List.SelectedItem is GroupRow { ListId: not null };
         if (List.SelectedItems.Count > 1) CountText.Text = $"{List.SelectedItems.Count}개 선택";
     }
 
@@ -343,6 +347,41 @@ public partial class LibraryWindow : Window
         _pls = PlaylistStore.Load();
         Build();
     }
+    void Delete_Click(object s, RoutedEventArgs e) => DeleteSelected();
+
+    /// <summary>Del / [삭제]: inside 내 목록 only takes videos out of the list; elsewhere deletes them from 라이브러리, 번역 기록 and the cache (asks once).</summary>
+    void DeleteSelected()
+    {
+        var vids = List.SelectedItems.OfType<VideoRow>().ToList();
+        var outside = vids.Where(v => v.ListId == null && v.V.Translated).GroupBy(v => v.V.Item).Select(g => g.First().V).ToList();
+        if (outside.Count > 0)
+        {
+            if (Confirm == null
+                ? MessageBox.Show(this, $"{outside.Count}개 영상을 라이브러리에서 지울까요? 번역도 함께 지워져요", "라이브러리", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes
+                : !Confirm($"{outside.Count}개 영상을 라이브러리에서 지울까요? 번역도 함께 지워져요")) return;
+            DeleteVideos(outside);
+            return;
+        }
+        var inList = vids.Where(v => v.ListId != null).ToList();
+        if (inList.Count > 0) { RemoveFromList(inList); return; }
+        if (List.SelectedItem is GroupRow { ListId: { } id } g && MessageBox.Show(this, $"'{g.Title}' 목록을 지울까요? 영상과 번역은 그대로 남아요.", "내 목록", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) DeleteList(id);
+    }
+    /// <summary>Test seam for the confirm box.</summary>
+    public static Func<string, bool>? Confirm;
+
+    public void DeleteVideos(List<LibVideo> vids)
+    {
+        var ids = vids.Where(v => !v.IsFile).Select(v => v.Item).ToList();
+        var keys = vids.Where(v => v.IsFile && v.H != null).Select(v => v.H!.Key).ToList();
+        _main.DeleteVideos(ids, keys);
+        foreach (var id in ids) _yt.Remove(id);
+        var gone = vids.Where(v => v.IsFile).Select(v => v.Item).ToHashSet();
+        _files.RemoveAll(f => gone.Contains(f.Item));
+        List.SelectedItems.Clear();
+        Build();
+        CountText.Text = $"영상 {vids.Count}개를 지웠어요";
+    }
+
     static VideoRow? RowOf(object s) => (s as FrameworkElement)?.DataContext as VideoRow;
     void Up_Click(object s, RoutedEventArgs e) { if (RowOf(s) is { } r) MoveInList(r, -1); }
     void Down_Click(object s, RoutedEventArgs e) { if (RowOf(s) is { } r) MoveInList(r, 1); }
@@ -389,13 +428,7 @@ public partial class LibraryWindow : Window
         else if (e.Key == Key.Enter) { OpenRow(r); e.Handled = true; }
         else if (inBox) { if (e.Key == Key.Down && List.Items.Count > 0) { if (List.SelectedIndex < 0) List.SelectedIndex = 0; (List.ItemContainerGenerator.ContainerFromIndex(List.SelectedIndex) as ListBoxItem)?.Focus(); e.Handled = true; } }
         else if (Keyboard.Modifiers == ModifierKeys.Alt && e.SystemKey is Key.Up or Key.Down && r is VideoRow { ListId: not null } vr) { MoveInList(vr, e.SystemKey == Key.Up ? -1 : 1); e.Handled = true; }
-        else if (e.Key == Key.Delete)
-        {
-            var inList = List.SelectedItems.OfType<VideoRow>().Where(v => v.ListId != null).ToList();
-            if (inList.Count > 0) RemoveFromList(inList);
-            else if (r is GroupRow { ListId: { } id } g && MessageBox.Show(this, $"'{g.Title}' 목록을 지울까요? 영상과 번역은 그대로 남아요.", "내 목록", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) DeleteList(id);
-            e.Handled = true;
-        }
+        else if (e.Key == Key.Delete) { DeleteSelected(); e.Handled = true; }
         else if (r is SectionRow or GroupRow && (e.Key == Key.Right && !IsExpanded(r) || e.Key == Key.Left && IsExpanded(r))) { Toggle(r!); e.Handled = true; }
     }
     static bool IsExpanded(LibRow? r) => r is SectionRow { Expanded: true } or GroupRow { Expanded: true };

@@ -26,6 +26,13 @@ public sealed class Cue : INotifyPropertyChanged
         get => _koVis;
         set { _koVis = value; PropertyChanged?.Invoke(this, new(nameof(KoVisibility))); }
     }
+    private bool _inLoop;
+    /// <summary>Inside the 구간 반복 range (drawn with a band in the sentence list).</summary>
+    public bool InLoop
+    {
+        get => _inLoop;
+        set { if (_inLoop == value) return; _inLoop = value; PropertyChanged?.Invoke(this, new(nameof(InLoop))); }
+    }
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 

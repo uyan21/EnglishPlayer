@@ -166,9 +166,17 @@
           </Button>
           <TextBlock x:Name="TimeText" DockPanel.Dock="Right" Foreground="{StaticResource Dim}"
                      FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" Margin="10,0,0,0" Text="0:00 / 0:00"/>
+          <Grid>
           <Slider x:Name="Seek" Minimum="0" Maximum="1" IsMoveToPointEnabled="True" Focusable="False"
                   VerticalAlignment="Center"
                   ValueChanged="Seek_ValueChanged"/>
+          <!-- 구간 반복: A..B on the bar -->
+          <Canvas x:Name="AbMarks" IsHitTestVisible="False" Visibility="Collapsed">
+            <Rectangle x:Name="AbBand" Height="6" Fill="#E0A63A" Opacity="0.45" RadiusX="2" RadiusY="2"/>
+            <TextBlock x:Name="AbMarkA" Text="A" Foreground="#E0A63A" FontSize="10" FontWeight="Bold"/>
+            <TextBlock x:Name="AbMarkB" Text="B" Foreground="#E0A63A" FontSize="10" FontWeight="Bold"/>
+          </Canvas>
+          </Grid>
         </DockPanel>
         <!-- fixed button grid across the full width: playback/repeat on the left, subtitles and windows on the right.
              Every button keeps its cell whatever its label says; a narrow window gets a smaller font, never a new arrangement. -->
@@ -182,7 +190,8 @@
           <Button x:Name="BPrev" Grid.Row="0" Grid.Column="0" Style="{StaticResource Nav}" Click="Prev_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE892;"/><TextBlock Text="이전 문장"/><TextBlock Style="{StaticResource NavKey}" Text="←"/></StackPanel></Button>
           <Button x:Name="BRep" Grid.Row="0" Grid.Column="1" Style="{StaticResource Nav}" Click="Rep_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE7A7;"/><TextBlock Text="다시 듣기"/><TextBlock Style="{StaticResource NavKey}" Text="R"/></StackPanel></Button>
           <Button x:Name="BNext" Grid.Row="0" Grid.Column="2" Style="{StaticResource Nav}" Click="Next_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE893;"/><TextBlock Text="다음 문장"/><TextBlock Style="{StaticResource NavKey}" Text="→"/></StackPanel></Button>
-          <Button x:Name="BPlay" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource Nav}" Click="Play_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE768;"/><TextBlock Text="재생/정지"/><TextBlock Style="{StaticResource NavKey}" Text="Space"/></StackPanel></Button>
+          <Button x:Name="BPlay" Grid.Row="1" Grid.Column="0" Style="{StaticResource Nav}" Click="Play_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE768;"/><TextBlock Text="재생/정지"/><TextBlock Style="{StaticResource NavKey}" Text="Space"/></StackPanel></Button>
+          <Button x:Name="BAb" Grid.Row="1" Grid.Column="1" Style="{StaticResource Nav}" Click="Ab_Click" ToolTip="구간 반복: 1번 = 지금 문장에서 시작(A), 2번 = 지금 문장까지(B) 반복, 3번 = 끄기. 대사 목록에서 Shift+클릭으로 여러 문장 고르기"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8EE;"/><TextBlock x:Name="AbText" Text="구간 반복"/><TextBlock Style="{StaticResource NavKey}" Text="Q"/></StackPanel></Button>
           <Button x:Name="BSlow" Grid.Row="1" Grid.Column="2" Style="{StaticResource Nav}" Click="Slow_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE916;"/><TextBlock x:Name="SlowText" Text="느리게"/><TextBlock Style="{StaticResource NavKey}" Text="S"/></StackPanel></Button>
           <Button x:Name="BLoop" Grid.Row="2" Grid.Column="0" Style="{StaticResource Nav}" Click="Loop_Click" ToolTip="한 문장 반복"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8ED;"/><TextBlock Text="문장 반복"/><TextBlock Style="{StaticResource NavKey}" Text="L"/></StackPanel></Button>
           <Button x:Name="BStop" Grid.Row="2" Grid.Column="1" Style="{StaticResource Nav}" Click="Stop_Click" ToolTip="문장마다 멈춤"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE769;"/><TextBlock Text="문장 멈춤"/><TextBlock Style="{StaticResource NavKey}" Text="P"/></StackPanel></Button>
@@ -284,8 +293,13 @@
                         <ContentPresenter/>
                       </Border>
                       <Rectangle x:Name="mark" Width="3" HorizontalAlignment="Left" Fill="{StaticResource Acc}" Visibility="Collapsed"/>
+                      <Rectangle x:Name="loopband" Width="3" HorizontalAlignment="Right" Fill="#E0A63A" Visibility="Collapsed"/>
                     </Grid>
                     <ControlTemplate.Triggers>
+                      <DataTrigger Binding="{Binding InLoop}" Value="True">
+                        <Setter TargetName="bg" Property="Background" Value="#2A2618"/>
+                        <Setter TargetName="loopband" Property="Visibility" Value="Visible"/>
+                      </DataTrigger>
                       <Trigger Property="IsMouseOver" Value="True">
                         <Setter TargetName="bg" Property="Background" Value="#252931"/>
                       </Trigger>

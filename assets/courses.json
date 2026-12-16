@@ -1,83 +1,101 @@
 [
   {
-    "id": "mumble",
-    "title": "발음이 뭉개져 들릴 때",
+    "id": "processing",
+    "title": "문장이 바로 안 떠오를 때",
     "steps": [
       {
-        "title": "왜 뭉개져 들리는지 알기",
-        "tip": "짧으니 하루 2~3개",
+        "title": "쉬운 문장 바로 이해하기",
+        "tip": "뜻이 바로 떠오를 때까지 같은 영상 반복",
         "videos": [
           {
-            "id": "EvhZPWJSub4",
-            "duration": 200,
-            "channel": "Rachel's English",
-            "title": "Intro to Linking:  American English Pronunciation"
+            "id": "I_tRSrPru94",
+            "duration": 157,
+            "channel": "BBC Learning English",
+            "title": "How to introduce yourself: Easy English Conversations Episode 1"
           },
           {
-            "id": "7tsljuK4f2E",
-            "duration": 215,
-            "channel": "Rachel's English",
-            "title": "English Pronunciation - Linking: Consonant to Vowel -- American Accent"
+            "id": "31y2Bq1RYQA",
+            "duration": 302,
+            "channel": "BBC Learning English",
+            "title": "Saying where you're from: Easy English Conversations Episode 2"
           },
           {
-            "id": "6ziKkSig0jM",
+            "id": "on_1sS6Ii8M",
+            "duration": 306,
+            "channel": "BBC Learning English",
+            "title": "How to talk about your home town: Easy English Conversations Episode 3"
+          },
+          {
+            "id": "bq6GBbh3uhU",
+            "duration": 297,
+            "channel": "BBC Learning English",
+            "title": "How to talk about your daily routine: Easy English Conversations Episode 4"
+          },
+          {
+            "id": "SHXPpsIJTb0",
+            "duration": 237,
+            "channel": "BBC Learning English",
+            "title": "Asking for and giving directions: Easy English Conversations Episode 5"
+          },
+          {
+            "id": "aiUGN3TDvw4",
+            "duration": 165,
+            "channel": "BBC Learning English",
+            "title": "How to talk about activities: Easy English Conversations Episode 6"
+          }
+        ]
+      },
+      {
+        "title": "원어민 속도에 익숙해지기",
+        "tip": "문장은 쉽고 말은 빨라요. 따라 말하기",
+        "videos": [
+          {
+            "id": "GHGCuI3CoVw",
+            "duration": 1259,
+            "channel": "Peppa Pig - Official Channel",
+            "title": "Peppa Pig Gets SNOWED IN! | Cozy House Day | BRAND NEW Stories | 20 Mins"
+          },
+          {
+            "id": "iy9YlgnhnLE",
+            "duration": 1283,
+            "channel": "Peppa Pig - Official Channel",
+            "title": "Peppa Pig Builds a GIANT ICY Snow House! | Christmas Ice World | BRAND NEW Stories | 20 Minutes"
+          },
+          {
+            "id": "JChthq-TnIs",
+            "duration": 1246,
+            "channel": "Peppa Pig - Official Channel",
+            "title": "Peppa Pig Finds a SECRET Tunnel! | Underground Surprise | BRAND NEW Stories | 20 Minutes"
+          }
+        ]
+      },
+      {
+        "title": "실제 대화 듣기",
+        "tip": "하루 1개, 마지막엔 자막 없이",
+        "videos": [
+          {
+            "id": "v8EZmbQTy8k",
+            "duration": 400,
+            "channel": "BBC Learning English",
+            "title": "How organised are you? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "fUGRyWAyAPA",
             "duration": 451,
-            "channel": "Rachel's English",
-            "title": "Linking Consonant to Consonant -- American English Pronunciation"
-          },
-          {
-            "id": "cgbKlupt7l8",
-            "duration": 251,
-            "channel": "Rachel's English",
-            "title": "English Pronunciation - Linking: Vowel to Vowel -- American Accent"
-          },
-          {
-            "id": "Dthn7A9AmaM",
-            "duration": 274,
-            "channel": "Rachel's English",
-            "title": "How to Pronounce N'T Contractions -- American English Pronunciation"
-          },
-          {
-            "id": "2Z_ZZgs1AM0",
-            "duration": 1084,
-            "channel": "Rachel's English",
-            "title": "FAST ENGLISH: Everything You Need To Speak Fast English Like a Native Speaker"
-          }
-        ]
-      },
-      {
-        "title": "실제 대화에서 확인",
-        "tip": "길어요. 나눠서 보세요",
-        "videos": [
-          {
-            "id": "WTAd2AOfTWo",
-            "duration": 2374,
-            "channel": "Rachel's English",
-            "title": "How To Speak Fast English With The TV Show Friends! | Fast English Training Lesson"
-          },
-          {
-            "id": "2_XiKIvXVEw",
-            "duration": 2128,
-            "channel": "Rachel's English",
-            "title": "Learn English with the TV show Friends! | LEARN ENGLISH SPEAKING | English with Rachel's English"
-          }
-        ]
-      },
-      {
-        "title": "또렷한 대화로 듣는 양 늘리기",
-        "tip": "영국 발음",
-        "videos": [
-          {
-            "id": "qhlkMyJHvmA",
-            "duration": 1831,
             "channel": "BBC Learning English",
-            "title": "BOX SET: 6 Minute English - 'Psychology' English mega-class! 30 minutes of new vocab!"
+            "title": "Do you shop online often? | Improve your listening with Real Easy English"
           },
           {
-            "id": "pcj0JDQiPXY",
-            "duration": 1807,
+            "id": "KLf25wR7bNQ",
+            "duration": 433,
             "channel": "BBC Learning English",
-            "title": "BOX SET: 6 Minute English - 'Communication 2' English mega-class! 30 minutes of new vocab!"
+            "title": "How do you take your tea? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "60DxmhYEyHI",
+            "duration": 491,
+            "channel": "BBC Learning English",
+            "title": "Do you get embarrassed easily? | Improve your listening with Real Easy English"
           }
         ]
       },

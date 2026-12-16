@@ -32,6 +32,7 @@
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button x:Name="BNewList" Content="목록 만들기" Click="NewList_Click" Padding="14,7" Margin="0,0,6,0" IsEnabled="False" ToolTip="고른 영상으로 내 목록 만들기 (Ctrl·Shift로 여러 개)"/>
         <Button x:Name="BAddList" Content="목록에 추가" Click="AddToList_Click" Padding="14,7" Margin="0,0,6,0" IsEnabled="False"/>
+        <Button x:Name="BDelete" Content="삭제 (Del)" Click="Delete_Click" Padding="14,7" Margin="0,0,6,0" IsEnabled="False"/>
         <Button Content="열기 (Enter)" Click="Open_Click" Padding="14,7" Margin="0,0,6,0"/>
         <Button Content="닫기" Click="Close_Click" Padding="14,7"/>
       </StackPanel>
