@@ -4,7 +4,7 @@
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="영어 듣기 플레이어" Width="1400" Height="860" MinWidth="960" MinHeight="560"
         Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico"
-        AllowDrop="True" Drop="Window_Drop" PreviewKeyDown="Window_PreviewKeyDown" Closing="Window_Closing">
+        AllowDrop="True" Drop="Window_Drop" PreviewKeyDown="Window_PreviewKeyDown" Activated="Window_Activated" Closing="Window_Closing">
   <Window.Resources>
     <!-- bottom control buttons: icon + short label + key chip -->
     <Style x:Key="Nav" TargetType="Button">
@@ -14,7 +14,7 @@
       <Setter Property="BorderBrush" Value="#343944"/>
       <Setter Property="FontSize" Value="14"/>
       <Setter Property="Height" Value="40"/>
-      <Setter Property="Padding" Value="14,0"/>
+      <Setter Property="Padding" Value="11,0"/>
       <Setter Property="Margin" Value="0,0,8,8"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
@@ -50,7 +50,7 @@
       <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
       <Setter Property="FontSize" Value="16"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Margin" Value="0,1,9,0"/>
+      <Setter Property="Margin" Value="0,1,7,0"/>
     </Style>
     <Style x:Key="NavKey" TargetType="TextBlock">
       <Setter Property="FontSize" Value="12"/>
@@ -67,15 +67,18 @@
 
     <DockPanel Margin="16,12,16,16">
       <!-- YouTube URL + model -->
-      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" LastChildFill="True">
-        <Button DockPanel.Dock="Right" x:Name="BSettings" Click="Settings_Click" Content="설정" Margin="6,0,0,0"/>
-        <Button DockPanel.Dock="Right" x:Name="BYtLogin" Click="YtLogin_Click" Content="유튜브 로그인" Margin="6,0,0,0"/>
-        <Button DockPanel.Dock="Right" x:Name="BRetranslate" Click="Retranslate_Click" Content="다시 번역" Margin="6,0,0,0" IsEnabled="False"/>
-        <ComboBox DockPanel.Dock="Right" x:Name="ModelBox" Width="250" Margin="6,0,0,0" Focusable="False"
-                  VerticalContentAlignment="Center" FontSize="13" SelectionChanged="ModelBox_SelectionChanged"/>
-        <Button DockPanel.Dock="Right" x:Name="BYouTube" Click="YouTube_Click" Content="유튜브 열기" Margin="6,0,0,0"/>
+      <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+        <!-- link box and model share what the buttons leave (small windows keep both usable) -->
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" MinWidth="80"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
         <Grid>
-          <TextBox x:Name="UrlBox" FontSize="14" Padding="8,6" VerticalContentAlignment="Center"
+          <TextBox x:Name="UrlBox" FontSize="14" Padding="8,6,52,6" VerticalContentAlignment="Center"
                    Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}"
                    CaretBrush="{StaticResource Text}" KeyDown="UrlBox_KeyDown"/>
           <TextBlock Text="유튜브 링크" Foreground="{StaticResource Dim}" FontSize="13"
@@ -91,8 +94,23 @@
               </Style>
             </TextBlock.Style>
           </TextBlock>
+          <Button x:Name="BOpenLink" Content="열기" Click="OpenLink_Click" HorizontalAlignment="Right" Margin="0,4,4,4" Padding="9,0" FontSize="13">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Text, ElementName=UrlBox}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
         </Grid>
-      </DockPanel>
+        <Button Grid.Column="1" x:Name="BBrowse" Click="Browse_Click" Content="유튜브" Margin="6,0,0,0" ToolTip="크롬에서 유튜브 열기"/>
+        <ComboBox Grid.Column="2" x:Name="ModelBox" Width="155" Margin="6,0,0,0" Focusable="False"
+                  VerticalContentAlignment="Center" FontSize="13" SelectionChanged="ModelBox_SelectionChanged"/>
+        <Button Grid.Column="3" x:Name="BRetranslate" Click="Retranslate_Click" Content="번역 시작" Margin="6,0,0,0" IsEnabled="False"/>
+        <Button Grid.Column="4" x:Name="BYtLogin" Click="YtLogin_Click" Content="유튜브 로그인" Margin="6,0,0,0"/>
+        <Button Grid.Column="5" x:Name="BSettings" Click="Settings_Click" Content="설정" Margin="6,0,0,0"/>
+      </Grid>
 
       <!-- status + resume notice -->
       <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
@@ -112,6 +130,14 @@
           <TextBlock x:Name="UpdateText" Foreground="{StaticResource Text}" FontSize="14" VerticalAlignment="Center"/>
         </DockPanel>
       </Border>
+      <Border DockPanel.Dock="Top" x:Name="PlaylistBar" Visibility="Collapsed" Background="#22313F" CornerRadius="5"
+              Padding="12,6" Margin="0,0,0,8">
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Content="닫기" Click="PlaylistClose_Click" Margin="6,0,0,0" Padding="10,3"/>
+          <Button DockPanel.Dock="Right" Content="전부 번역" Click="PlaylistAll_Click" Margin="6,0,0,0" Padding="10,3"/>
+          <TextBlock x:Name="PlaylistText" Foreground="{StaticResource Text}" FontSize="14" VerticalAlignment="Center"/>
+        </DockPanel>
+      </Border>
       <Border DockPanel.Dock="Top" x:Name="NoticeBar" Visibility="Collapsed" Background="#22313F" CornerRadius="5"
               Padding="12,6" Margin="0,0,0,8">
         <DockPanel>
@@ -124,6 +150,13 @@
       <!-- controls -->
       <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
         <DockPanel Margin="0,0,0,8">
+          <TextBlock x:Name="VolText" DockPanel.Dock="Right" Foreground="{StaticResource Dim}" FontFamily="Consolas" FontSize="12"
+                     VerticalAlignment="Center" Width="34" Margin="4,0,0,0" TextAlignment="Right"/>
+          <Slider x:Name="VolSlider" DockPanel.Dock="Right" Width="100" Minimum="0" Maximum="100" SmallChange="5" LargeChange="10"
+                  IsMoveToPointEnabled="True" Focusable="False" VerticalAlignment="Center" ValueChanged="Vol_ValueChanged"/>
+          <Button x:Name="BMute" DockPanel.Dock="Right" Click="Mute_Click" Focusable="False" Padding="6,2" Margin="12,0,4,0" ToolTip="음소거 (M)">
+            <TextBlock x:Name="MuteIcon" FontFamily="Segoe MDL2 Assets" FontSize="14" Text="&#xE767;"/>
+          </Button>
           <TextBlock x:Name="TimeText" DockPanel.Dock="Right" Foreground="{StaticResource Dim}"
                      FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" Margin="10,0,0,0" Text="0:00 / 0:00"/>
           <Slider x:Name="Seek" Minimum="0" Maximum="1" IsMoveToPointEnabled="True" Focusable="False"
@@ -140,10 +173,29 @@
           <Button x:Name="BSlow" Style="{StaticResource Nav}" Click="Slow_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE916;"/><TextBlock x:Name="SlowText" Text="느리게"/><TextBlock Style="{StaticResource NavKey}" Text="S"/></StackPanel></Button>
           <Button x:Name="BEn" Style="{StaticResource Nav}" Click="En_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="A"/><TextBlock Text="영어 자막"/><TextBlock Style="{StaticResource NavKey}" Text="E"/></StackPanel></Button>
           <Button x:Name="BKo" Style="{StaticResource Nav}" Click="Ko_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="가"/><TextBlock Text="한글 자막"/><TextBlock Style="{StaticResource NavKey}" Text="K"/></StackPanel></Button>
-          <Button x:Name="BHistory" Style="{StaticResource Nav}" Click="History_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE81C;"/><TextBlock Text="기록"/><TextBlock Style="{StaticResource NavKey}" Text="H"/></StackPanel></Button>
+          <Button x:Name="BHistory" Style="{StaticResource Nav}" Click="History_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE81C;"/><TextBlock Text="번역 기록"/><TextBlock Style="{StaticResource NavKey}" Text="H"/></StackPanel></Button>
           <Button x:Name="BBg" Style="{StaticResource Nav}" Click="BgWindow_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D9;"/><TextBlock Text="백그라운드 번역"/><TextBlock Style="{StaticResource NavKey}" Text="B"/></StackPanel></Button>
           <Button x:Name="BOpen" Style="{StaticResource Nav}" Click="Open_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8E5;"/><TextBlock Text="파일 열기"/><TextBlock Style="{StaticResource NavKey}" Text="O"/></StackPanel></Button>
         </WrapPanel>
+        <!-- English dictionary -->
+        <DockPanel Margin="0,6,0,0">
+          <Button DockPanel.Dock="Right" Content="검색" Click="DictSearch_Click" Margin="6,0,0,0" Padding="14,4"/>
+          <Grid>
+            <TextBox x:Name="DictBox" FontSize="14" Padding="8,4" VerticalContentAlignment="Center"
+                     Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}"
+                     CaretBrush="{StaticResource Text}" KeyDown="DictBox_KeyDown"/>
+            <TextBlock Text="영어사전" Foreground="{StaticResource Dim}" FontSize="13" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                  <Setter Property="Visibility" Value="Collapsed"/>
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding Text, ElementName=DictBox}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
+          </Grid>
+        </DockPanel>
       </StackPanel>
 
       <!-- video + subtitles -->
@@ -159,14 +211,14 @@
           <wv2:WebView2 x:Name="Web" Visibility="Collapsed" DefaultBackgroundColor="Black"/>
           <TextBlock x:Name="EmptyText" Foreground="{StaticResource Dim}" FontSize="16"
                      HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="30"/>
-          <StackPanel x:Name="SubPanel" VerticalAlignment="Bottom" Margin="30,0,30,28" IsHitTestVisible="False">
+          <StackPanel x:Name="SubPanel" VerticalAlignment="Bottom" Margin="30,0,30,28">
             <StackPanel.Effect>
               <DropShadowEffect Color="Black" BlurRadius="6" ShadowDepth="0" Opacity="1"/>
             </StackPanel.Effect>
             <TextBlock x:Name="SubEn" Foreground="White" FontFamily="Arial" FontWeight="Bold" FontSize="28"
-                       TextAlignment="Center" TextWrapping="Wrap"/>
+                       TextAlignment="Center" TextWrapping="Wrap" HorizontalAlignment="Center" Cursor="Hand" MouseLeftButtonUp="SubEn_Click"/>
             <TextBlock x:Name="SubKo" Foreground="{StaticResource Ko}" FontWeight="Bold" FontSize="26"
-                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,2,0,0" IsHitTestVisible="False"/>
           </StackPanel>
         </Grid>
       </Border>
@@ -175,6 +227,23 @@
     <!-- cue list -->
     <Border Grid.Column="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
       <DockPanel>
+        <!-- dictionary result (opens on a search, under the cue list) -->
+        <Border x:Name="DictPanel" DockPanel.Dock="Bottom" Visibility="Collapsed" MaxHeight="230" Background="#1B1E24" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+          <DockPanel Margin="16,8,8,10">
+            <DockPanel DockPanel.Dock="Top">
+              <Button DockPanel.Dock="Right" Content="✕" Click="DictClose_Click" Padding="8,2" VerticalAlignment="Top"/>
+              <Button DockPanel.Dock="Right" x:Name="BDictAudio" Click="DictAudio_Click" Padding="6,2" Margin="0,0,6,0" VerticalAlignment="Top" Visibility="Collapsed" ToolTip="발음">
+                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="13" Text="&#xE767;"/>
+              </Button>
+              <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                <Run x:Name="DictWord" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="17" FontWeight="Bold"/><Run Text="  "/><Run x:Name="DictPhon" Foreground="{StaticResource Dim}" FontSize="13"/>
+              </TextBlock>
+            </DockPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
+              <TextBlock x:Name="DictBody" Foreground="{StaticResource Text}" FontSize="13" TextWrapping="Wrap" LineHeight="20"/>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
         <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="16,14">
           <TextBlock x:Name="ListHeader" Foreground="{StaticResource Dim}" FontSize="14" TextWrapping="Wrap" Text="대사 0개"/>
         </Border>
@@ -218,7 +287,7 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding StartText}" Foreground="{StaticResource Dim}" FontFamily="Consolas" FontSize="12" Margin="0,2,0,0"/>
                 <StackPanel Grid.Column="1">
-                  <TextBlock Text="{Binding En}" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="15" TextWrapping="Wrap"/>
+                  <TextBlock Text="{Binding En}" Tag="en" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="15" TextWrapping="Wrap" HorizontalAlignment="Left"/>
                   <TextBlock Text="{Binding Ko}" Foreground="{StaticResource Ko}" FontSize="13" TextWrapping="Wrap"
                              Opacity="{Binding KoOpacity}" Visibility="{Binding KoVisibility}"/>
                 </StackPanel>

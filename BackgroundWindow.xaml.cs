@@ -37,7 +37,12 @@ public sealed class BgRow : INotifyPropertyChanged
         int done = j?.DoneChunks ?? e.Done, total = j?.State.Chunks.Count ?? e.Total;
         Percent = total > 0 ? done * 100 / total : 0;
         Count = total > 0 ? $"{done}/{total}" : "";
-        if (e.Fetch.Length > 0) { Status = e.Fetch; StatusBrush = Dim; }
+        if (e.Queued)
+        {
+            int s = (int)(TransJobs.BulkPauseUntil - DateTime.UtcNow).TotalSeconds;
+            Status = s > 0 ? $"대기 · 429 {s / 60}:{s % 60:00}" : "대기"; StatusBrush = s > 0 ? Amber : Dim;
+        }
+        else if (e.Fetch.Length > 0) { Status = e.Fetch; StatusBrush = Dim; }
         else if (j != null)
         {
             if (j.Aborted) { Status = "오류: " + j.Status; StatusBrush = Red; }
@@ -45,17 +50,22 @@ public sealed class BgRow : INotifyPropertyChanged
             else if (j.InFlight.Count > 0) { Status = j.State.FailedCount > 0 ? $"번역 중 · 실패 {j.State.FailedCount}" : "번역 중"; StatusBrush = Blue; }
             else { Status = "대기"; StatusBrush = Dim; }
         }
-        else { Status = e.Final; StatusBrush = e.Final == "완료" ? Green : e.Final.StartsWith("오류") || e.Final.StartsWith("번역 실패") ? Red : Dim; }
-        CanCancel = j != null || e.Fetch.Length > 0;
+        else { Status = e.Final; StatusBrush = e.Final == "완료" ? Green : e.IsFailed ? Red : Dim; }
+        CanCancel = j != null || e.Fetch.Length > 0 || e.Queued;
         CanRetranslate = e.Fetch.Length == 0 && (j != null || e.Total > 0);
+        var sig = (Title, Engine, Percent, Count, Status, StatusBrush, CanCancel, CanRetranslate);
+        if (sig.Equals(_sig)) return;   // 265 rows: notify only what changed
+        _sig = sig;
         PropertyChanged?.Invoke(this, new(string.Empty));
     }
+    (string, string, int, string, string, Brush, bool, bool) _sig;
 }
 
 public partial class BackgroundWindow : Window
 {
     readonly MainWindow _main;
     readonly ObservableCollection<BgRow> _rows = new();
+    readonly Dictionary<BgEntry, BgRow> _byEntry = new();
 
     public BackgroundWindow(MainWindow main)
     {
@@ -72,12 +82,23 @@ public partial class BackgroundWindow : Window
     {
         EngineText.Text = _main.CurrentEngineText;
         var entries = TransJobs.Entries.ToList();
-        for (int i = _rows.Count - 1; i >= 0; i--) if (!entries.Contains(_rows[i].Entry)) _rows.RemoveAt(i);
-        foreach (var e in entries)
+        var set = entries.ToHashSet();
+        for (int i = _rows.Count - 1; i >= 0; i--) if (!set.Contains(_rows[i].Entry)) { _byEntry.Remove(_rows[i].Entry); _rows.RemoveAt(i); }
+        for (int i = 0; i < entries.Count; i++)
         {
-            var row = _rows.FirstOrDefault(r => r.Entry == e);
-            if (row == null) _rows.Add(new BgRow(e)); else row.Update();
+            var e = entries[i];
+            if (!_byEntry.TryGetValue(e, out var row)) { row = _byEntry[e] = new BgRow(e); _rows.Insert(Math.Min(i, _rows.Count), row); }
+            else
+            {
+                row.Update();
+                if (i < _rows.Count && _rows[i] != row) _rows.Move(_rows.IndexOf(row), i);   // a 429 put it back at the head of the queue
+            }
         }
+        int wait = entries.Count(x => x.Queued), run = entries.Count(x => !x.Queued && (x.FetchCts != null || x.Job != null));
+        int done = entries.Count(x => !x.Active && x.Final == "완료"), fail = entries.Count(x => !x.Active && x.IsFailed);
+        var lim = TransJobs.LimitText();
+        CountText.Text = (entries.Count == 0 ? "" : $"대기 {wait} · 진행 {run} · 완료 {done} · 실패 {fail} · ") + $"동시 {TransJobs.MaxRunning}" + (lim.Length > 0 ? $" ({lim})" : "");
+        BCancelAll.IsEnabled = wait + run > 0;
     }
 
     void Add()
@@ -105,10 +126,11 @@ public partial class BackgroundWindow : Window
     void Play_Click(object s, RoutedEventArgs e) { if (Of(s) is { } en) _main.BgPlay(en); }
     void Cancel_Click(object s, RoutedEventArgs e) { if (Of(s) is { } en) _main.BgCancel(en); }
     void Retr_Click(object s, RoutedEventArgs e) { if (Of(s) is { } en) _main.BgRetranslate(en); }
+    void CancelAll_Click(object s, RoutedEventArgs e) { _main.BgCancelAll(); Refresh(); }
 
     void ClearDone_Click(object s, RoutedEventArgs e)
     {
-        TransJobs.Entries.RemoveAll(x => x.Job == null && x.Fetch.Length == 0 && x.FetchCts == null);
+        TransJobs.Entries.RemoveAll(x => !x.Active && x.Fetch.Length == 0);
         Refresh();
     }
 }

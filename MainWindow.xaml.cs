@@ -69,12 +69,15 @@ public partial class MainWindow : Window
         _yt.OnReady += OnYouTubeReady;
         _timer.Tick += (_, _) => Tick();
         SetOn(BEn, true); SetOn(BKo, true);
+        _loadingVol = true; VolSlider.Value = _settings.Volume; _loadingVol = false;
+        ShowMute();
+        _local.SetVolume(_settings.Volume, _settings.Muted);
 
         FillModelBox();
         ModelBox.DropDownOpened += ModelBox_DropDownOpened; ModelBox.DropDownClosed += ModelBox_DropDownClosed;
         TransJobs.Runner = RunChunkAsync;
         TransJobs.SetMax(_settings.MaxConcurrent);
-        TransJobs.Changed += () => Dispatcher.Invoke(UpdateBgCount);
+        TransJobs.Changed += () => Dispatcher.Invoke(() => { UpdateBgCount(); Feed(); });
 
         Loaded += (_, _) =>
         {
@@ -91,7 +94,10 @@ public partial class MainWindow : Window
                 OpenHistoryEntry(last);
             }
             _timer.Start();
-            foreach (var b in BgStore.Load()) _ = AddBackgroundAsync(b.Id, b.Backend, b.Model);   // unfinished background jobs from last time
+            foreach (var b in BgStore.Load())   // unfinished background jobs from last time (playlist items wait in the queue again)
+                if (b.Batch != null) Enqueue(b.Id, b.Title, b.Backend, b.Model, b.Batch);
+                else _ = AddBackgroundAsync(b.Id, b.Backend, b.Model);
+            Feed();
             _ = RefreshUsageAsync();
             _ = RefreshEnginesAsync(force: true);
             new DispatcherTimer(TimeSpan.FromMinutes(5), DispatcherPriority.Background, (_, _) => _ = RefreshAllUsageAsync(force: true), Dispatcher).Start();
@@ -202,6 +208,7 @@ public partial class MainWindow : Window
     // ---------- local file ----------
     void LoadVideo(string path)
     {
+        _plSeq++; PlaylistBar.Visibility = Visibility.Collapsed;
         BeginItem();
         UseLocalSurface();
         SubPanel.MinHeight = 0;
@@ -260,7 +267,41 @@ public partial class MainWindow : Window
     }
 
     // ---------- YouTube ----------
+    int _plSeq;
+    Playlist? _offer;
+
+    /// <summary>Opens a YouTube link. A link with list= also offers to translate the whole playlist (a playlist-only link plays its first video).</summary>
     async Task OpenYouTubeAsync(string input)
+    {
+        int seq = ++_plSeq;
+        PlaylistBar.Visibility = Visibility.Collapsed;
+        if (YouTube.ParseList(input) == null) { await OpenVideoAsync(input); return; }
+        bool hasVideo = YouTube.ParseId(input) != null;
+        if (hasVideo) await OpenVideoAsync(input);   // the video on screen first: the listing waits for its captions
+        else SetStatus("재생목록 불러오는 중…");
+        if (seq != _plSeq) return;
+        Playlist? pl = null;
+        try { pl = await WithCookiesAsync(c => YouTube.PlaylistAsync(input, CancellationToken.None, c), CancellationToken.None); }
+        catch (Exception ex) { Log("playlist: " + ex.Message); if (!hasVideo) SetStatus("재생목록을 가져오지 못했어요", ex.Message); }
+        if (seq != _plSeq || pl == null || pl.Items.Count == 0) return;
+        Log($"playlist {pl.Id} \"{pl.Title}\" {pl.Items.Count} videos");
+        if (!hasVideo) { await OpenVideoAsync(pl.Items[0].Id); if (seq != _plSeq) return; }
+        _offer = pl;
+        PlaylistText.Text = $"재생목록 {pl.Items.Count}개";
+        PlaylistBar.Visibility = Visibility.Visible;
+    }
+
+    void PlaylistAll_Click(object s, RoutedEventArgs e)
+    {
+        PlaylistBar.Visibility = Visibility.Collapsed;
+        if (_offer is not { } pl) return;
+        _offer = null;
+        QueuePlaylist(pl);
+        ShowBackgroundWindow();
+    }
+    void PlaylistClose_Click(object s, RoutedEventArgs e) { PlaylistBar.Visibility = Visibility.Collapsed; _offer = null; }
+
+    async Task OpenVideoAsync(string input)
     {
         var id = YouTube.ParseId(input);
         if (id == null) { SetStatus("유튜브 링크를 알아보지 못했어요"); return; }
@@ -278,6 +319,7 @@ public partial class MainWindow : Window
 
         _histKey = "yt:" + id;
         _hist = HistoryStore.Find(_histKey) ?? new HistoryEntry { Key = _histKey, Kind = "youtube", VideoId = id, Source = "https://www.youtube.com/watch?v=" + id };
+        if (_hist.PlaylistId == null && PlaylistStore.FindFor(id) is { } inPl) { _hist.PlaylistId = inPl.id; _hist.PlaylistIndex = inPl.index; }
         var cachedMeta = YouTube.LoadMeta(id);
         if (cachedMeta != null) _hist.Title = cachedMeta.Title;
         _resumeAt = _hist.LastPos >= 5 && (_hist.Duration <= 0 || _hist.LastPos < _hist.Duration - 5) ? Math.Max(0, _hist.LastPos - 1.5) : -1;
@@ -319,7 +361,12 @@ public partial class MainWindow : Window
             Log($"open {id} \"{meta.Title}\" source={meta.CaptionSource} frags={frags.Count} chunks={st.Chunks.Count} done={st.Chunks.Count(c => c.Cues != null)} captionsReady={_openClock.Elapsed.TotalSeconds:F1}s");
 
             if (st.Complete) { SetStatus($"저장된 번역 사용 ({HeaderModel()})"); StartIfWaiting(); }
-            else StartJob(id, meta, frags, st);
+            else
+            {
+                // nothing is translated until [번역 시작]: play right away with what is cached
+                SetStatus(NotTranslatedText(st));
+                if (_autoHold && _media == _yt && _yt.Ready) Play(); else _autoHold = false;
+            }
             UpdateBgCount();
         }
         catch (OperationCanceledException) { }
@@ -379,37 +426,58 @@ public partial class MainWindow : Window
         finally { _capLock.Release(); }
     }
 
-    async Task<(VideoMeta, List<Fragment>)> FetchCaptionsCoreAsync(string id, CancellationToken ct, Action<string, string?> status)
+    static readonly int[] CaptionWaits = [30, 120, 300];
+
+    /// <summary>waits = pauses after a 429 before retrying (empty: throw at once). whisper = allow the speech-to-text fallback.</summary>
+    async Task<(VideoMeta, List<Fragment>)> FetchCaptionsCoreAsync(string id, CancellationToken ct, Action<string, string?> status, int[]? waits = null, bool whisper = true)
     {
-        int[] waits = [30, 120, 300];
+        waits ??= CaptionWaits;
+        if (YouTube.LoadFragments(id) is { Count: > 0 } cf && YouTube.LoadMeta(id) is { } cm) return (cm, cf);   // cached: no yt-dlp, no waiting
         for (int attempt = 0; ; attempt++)
+        {
+            YtRateLimitException? limited = null; YtDlpException? broken = null;
+            try
+            {
+                return await WithCookiesAsync(cookies =>
+                {
+                    Log($"captions fetch {id} attempt {attempt + 1} cookies={(cookies != null ? "yes" : "no")}");
+                    return YouTube.GetCaptionsAsync(id, t => status(t, null), ct, cookies, whisper);
+                }, ct);
+            }
+            catch (YtRateLimitException ex) when (attempt < waits.Length) { limited = ex; }
+            catch (YtDlpException ex) when (!_forcedYtDlpUpdate && YouTube.LooksFixableByUpdate(ex.Detail)) { broken = ex; }
+            if (limited != null)
+            {
+                Log($"captions 429 (attempt {attempt + 1}): {limited.Detail}");
+                for (int left = waits[attempt]; left > 0; left--)
+                {
+                    status($"유튜브가 잠시 요청을 막았어요(429). {Util.Fmt(left)} 후 자동으로 다시 시도해요", limited.Detail);
+                    await Task.Delay(1000, ct);
+                }
+            }
+            else if (broken != null)
+            {
+                _forcedYtDlpUpdate = true;   // once per session
+                Log("captions yt-dlp error, forcing yt-dlp update then retry: " + broken.Detail);
+                status("yt-dlp 업데이트 중…", null);
+                if (await YouTube.UpdateYtDlpAsync(_settings, true, Log) is { } changed) SetStatus(changed);
+            }
+        }
+    }
+
+    /// <summary>Runs a yt-dlp call with the user's YouTube session exported to the (single) cookie file; one at a time, file deleted right after.</summary>
+    readonly SemaphoreSlim _cookieLock = new(1, 1);
+    async Task<T> WithCookiesAsync<T>(Func<string?, Task<T>> run, CancellationToken ct)
+    {
+        await _cookieLock.WaitAsync(ct);
+        try
         {
             string? cookies = null;
             try { if (Web.CoreWebView2 != null) cookies = await YouTubeAuth.ExportCookiesAsync(Web.CoreWebView2); }
             catch (Exception ex) { Log("cookie export failed: " + ex.GetType().Name); }
-            try
-            {
-                Log($"captions fetch {id} attempt {attempt + 1} cookies={(cookies != null ? "yes" : "no")}");
-                return await YouTube.GetCaptionsAsync(id, t => status(t, null), ct, cookies);
-            }
-            catch (YtRateLimitException ex) when (attempt < waits.Length)
-            {
-                Log($"captions 429 (attempt {attempt + 1}, cookies={(cookies != null ? "yes" : "no")}): {ex.Detail}");
-                for (int left = waits[attempt]; left > 0; left--)
-                {
-                    status($"유튜브가 잠시 요청을 막았어요(429). {Util.Fmt(left)} 후 자동으로 다시 시도해요", ex.Detail);
-                    await Task.Delay(1000, ct);
-                }
-            }
-            catch (YtDlpException ex) when (!_forcedYtDlpUpdate && YouTube.LooksFixableByUpdate(ex.Detail))
-            {
-                _forcedYtDlpUpdate = true;   // once per session
-                Log("captions yt-dlp error, forcing yt-dlp update then retry: " + ex.Detail);
-                status("yt-dlp 업데이트 중…", null);
-                if (await YouTube.UpdateYtDlpAsync(_settings, true, Log) is { } changed) SetStatus(changed);
-            }
-            finally { YouTubeAuth.DeleteCookieFile(); }
+            return await run(cookies);
         }
+        finally { YouTubeAuth.DeleteCookieFile(); _cookieLock.Release(); }
     }
     bool _forcedYtDlpUpdate;
 
@@ -432,6 +500,7 @@ public partial class MainWindow : Window
         Dispatcher.Invoke(() =>
         {
             if (_hist != null && _yt.Duration > 0) _hist.Duration = _yt.Duration;
+            _yt.SetVolume(_settings.Volume, _settings.Muted);   // each load starts at the player's own volume
             if (_resumeAt >= 0 && _holdPaused) { _holdPaused = false; _autoHold = false; ShowResumeNotice(_resumeAt); _yt.SeekPaused(_resumeAt); }
             else if (_resumeAt >= 0) { _autoHold = false; ShowResumeNotice(_resumeAt); _media?.Seek(_resumeAt); _media?.Play(); }
             else { if (_yt.IsPlaying) _yt.Pause(); StartIfWaiting(); }
@@ -601,7 +670,11 @@ public partial class MainWindow : Window
             StatusOf(job, "번역 실패: " + ex.Message + " (영어 자막은 그대로 볼 수 있어요)");
             Log("translate failed: " + ex);
         }
-        finally { TransJobs.Unregister(job); }
+        finally
+        {
+            TransJobs.Unregister(job);
+            if (id == _ytId && _state == st) Dispatcher.BeginInvoke(RebuildCues);   // stopped: drop the "번역 중…" marks
+        }
     }
 
     void StatusOf(TransJob job, string s, string? detail = null)
@@ -729,20 +802,151 @@ public partial class MainWindow : Window
         _bgWin.Show();
     }
 
-    /// <summary>Links pasted into the background window: one per line (or space separated); playlist links are expanded.</summary>
+    /// <summary>Links pasted into the background window: one per line (or space separated); playlist links go to the playlist queue.</summary>
     public async void AddLinks(string text)
     {
         var ids = new List<string>();
         foreach (var tok in text.Split(['\r', '\n', ' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries))
         {
-            bool playlistOnly = tok.Contains("list=") && !tok.Contains("v=") && !tok.Contains("youtu.be/");
+            bool playlistOnly = YouTube.ParseList(tok) != null && YouTube.ParseId(tok) == null;
             if (playlistOnly)
             {
-                try { ids.AddRange(await YouTube.PlaylistIdsAsync(tok)); } catch (Exception ex) { Log("playlist: " + ex.Message); }
+                try { QueuePlaylist(await WithCookiesAsync(c => YouTube.PlaylistAsync(tok, CancellationToken.None, c), CancellationToken.None)); }
+                catch (Exception ex) { Log("playlist: " + ex.Message); }
             }
             else if (YouTube.ParseId(tok) is { } id) ids.Add(id);
         }
         foreach (var id in ids.Distinct()) _ = AddBackgroundAsync(id);
+    }
+
+    // ---------- playlist queue: captions are fetched only when an item gets its turn ----------
+    /// <summary>[전부 번역]: every video of the playlist, in order, with the engine · model chosen now. Already translated ones are skipped.</summary>
+    public void QueuePlaylist(Playlist pl)
+    {
+        var be = _settings.Backend; var model = _settings.ModelOption;
+        PlaylistStore.Save(pl);
+        var vids = pl.Items.Select(x => x.Id).ToList();
+        HistoryStore.TagPlaylist(pl.Id, vids);
+        int ci = _hist?.VideoId is { } cur ? vids.IndexOf(cur) : -1;
+        if (ci >= 0) { _hist!.PlaylistId = pl.Id; _hist.PlaylistIndex = ci; }
+        var saved = new List<BgSaved>();
+        int skipped = 0;
+        foreach (var it in pl.Items)
+        {
+            if (_ytId == it.Id || TransJobs.Find(it.Id) != null) continue;   // on screen / already translating
+            if (TransJobs.Entries.FirstOrDefault(x => x.Id == it.Id) is { Active: true }) continue;
+            if (YouTube.IsTranslated(it.Id)) { skipped++; continue; }
+            Enqueue(it.Id, it.Title, be, model.Key, pl.Id);
+            saved.Add(new(it.Id, be, model.Key, pl.Id, it.Title));
+        }
+        BgStore.AddRange(saved);
+        Log($"playlist {pl.Id}: queued {saved.Count}, already translated {skipped}, engine {CurrentEngineText}");
+        TransJobs.Raise();
+        Feed();
+    }
+
+    void Enqueue(string id, string? title, string backend, string modelKey, string batch)
+    {
+        var model = AppSettings.ModelsFor(backend).FirstOrDefault(m => m.Key == modelKey) ?? AppSettings.ModelsFor(backend)[0];
+        var e = TransJobs.Entries.FirstOrDefault(x => x.Id == id);
+        if (e is { Active: true }) return;
+        if (e != null) TransJobs.Entries.Remove(e);   // finished row of an earlier run: re-add at the end (queue order)
+        e = TransJobs.EntryFor(id);
+        e.Title = YouTube.LoadMeta(id)?.Title ?? (string.IsNullOrEmpty(title) ? id : title);
+        e.Batch = batch; e.Queued = true; e.Background = true; e.Final = ""; e.Fetch = ""; e.Done = e.Total = 0;
+        e.BackendKey = backend; e.ModelKey = model.Key; e.Engine = $"{AppSettings.LabelFor(backend)} · {model.Short}";
+    }
+
+    bool _feeding;
+    int _bulk429;
+    DateTime _lastBulkFetch;
+
+    /// <summary>Starts queued playlist items while fewer than MaxConcurrent are fetching or translating. Never touches the slot reserve of the video on screen.</summary>
+    void Feed()
+    {
+        if (_feeding || TransJobs.Shutdown) return;
+        _feeding = true;
+        try
+        {
+            if (DateTime.UtcNow < TransJobs.BulkPauseUntil) return;
+            int active = TransJobs.Entries.Count(x => x.Batch != null && !x.Queued && (x.FetchCts != null || x.Job is { } j && !j.Attached && !j.Completion.Task.IsCompleted));
+            while (active < TransJobs.MaxRunning && TransJobs.Entries.FirstOrDefault(x => x.Queued) is { } next)
+            {
+                next.Queued = false; active++;
+                _ = RunBulkItemAsync(next);
+            }
+        }
+        finally { _feeding = false; }
+    }
+
+    async Task RunBulkItemAsync(BgEntry e)
+    {
+        var id = e.Id;
+        if (_ytId == id || TransJobs.Find(id) != null) return;   // on screen: that job owns it
+        var model = AppSettings.ModelsFor(e.BackendKey).FirstOrDefault(m => m.Key == e.ModelKey) ?? AppSettings.ModelsFor(e.BackendKey)[0];
+        var cts = e.FetchCts = new CancellationTokenSource();
+        e.Fetch = "자막 대기";
+        try
+        {
+            await Task.Yield();   // never start inside Feed / the slot pump
+            TransJobs.Raise();
+            VideoMeta meta; List<Fragment> frags;
+            await _capLock.WaitAsync(cts.Token);
+            try
+            {
+                var gap = _lastBulkFetch.AddSeconds(3) - DateTime.UtcNow;   // spread the requests a little
+                if (gap > TimeSpan.Zero) await Task.Delay(gap, cts.Token);
+                e.Fetch = "자막 받는 중";
+                (meta, frags) = await FetchCaptionsCoreAsync(id, cts.Token, (t, d) => e.Fetch = OneLine(t), waits: [], whisper: false);
+            }
+            finally { _lastBulkFetch = DateTime.UtcNow; _capLock.Release(); }
+            _bulk429 = 0;
+            e.Title = meta.Title;
+            if (_ytId == id || TransJobs.Find(id) != null) return;
+            var st = BuildState(id, frags);
+            e.Fetch = ""; e.FetchCts = null;
+            if (st.Complete) { e.Total = e.Done = st.Chunks.Count; e.Final = "완료"; BgStore.Remove(id); return; }
+            Log($"[{id}] playlist item \"{meta.Title}\" frags={frags.Count} chunks={st.Chunks.Count} engine={e.Engine}");
+            StartJob(id, meta, frags, st, background: true, e.BackendKey, model);
+        }
+        catch (OperationCanceledException) { if (!e.Queued) e.Final = "취소됨"; }
+        catch (YtRateLimitException ex)
+        {
+            // YouTube is pushing back: put it back at the head of the queue and let the whole queue rest (2, 5, 10 min)
+            int mins = new[] { 2, 5, 10 }[Math.Min(_bulk429++, 2)];
+            Log($"[{id}] playlist captions 429 → queue paused {mins} min: {ex.Detail}");
+            TransJobs.Entries.Remove(e);
+            int qi = TransJobs.Entries.FindIndex(x => x.Queued);
+            TransJobs.Entries.Insert(qi >= 0 ? qi : TransJobs.Entries.Count, e);
+            e.Queued = true;
+            TransJobs.BulkPauseUntil = DateTime.UtcNow.AddMinutes(mins);
+            _ = Task.Delay(TimeSpan.FromMinutes(mins) + TimeSpan.FromSeconds(1)).ContinueWith(_ => Dispatcher.BeginInvoke(Feed));
+        }
+        catch (Exception ex) when (ex is NotEnglishException || ex is YtFetchException { Detail: var dt } && (dt.Contains("No native English captions") || dt.Contains("caption track was empty")))
+        {
+            Log($"[{id}] playlist item: no English captions ({ex.Message})");
+            e.Final = "자막 없음"; BgStore.Remove(id); PlaylistStore.MarkNoCaps(id);
+        }
+        catch (Exception ex) { Log($"[{id}] playlist captions error: {ex.Message}"); e.Final = "오류: " + OneLine(ex.Message); BgStore.Remove(id); }
+        finally { e.Fetch = ""; e.FetchCts = null; TransJobs.Raise(); }
+    }
+
+    /// <summary>[전부 취소]: everything queued or translating in the background (the video on screen keeps going).</summary>
+    public void BgCancelAll()
+    {
+        var ids = new List<string>();
+        foreach (var e in TransJobs.Entries.ToList())
+        {
+            if (e.Job is { Attached: true }) continue;
+            if (!e.Active) continue;
+            ids.Add(e.Id);
+            if (e.Queued) { e.Queued = false; e.Final = "취소됨"; }
+            e.FetchCts?.Cancel();
+            e.Job?.Cts.Cancel();
+        }
+        BgStore.RemoveRange(ids);
+        Log($"background: cancelled {ids.Count}");
+        TransJobs.Raise();
     }
 
     /// <summary>Fetch captions and translate without opening the video. Uses the engine · model chosen now (or the remembered one when resuming).</summary>
@@ -786,6 +990,7 @@ public partial class MainWindow : Window
     public void BgCancel(BgEntry e)
     {
         BgStore.Remove(e.Id);
+        if (e.Queued) { e.Queued = false; e.Final = "취소됨"; }
         e.FetchCts?.Cancel();
         e.Job?.Cts.Cancel();
         TransJobs.Raise();
@@ -810,7 +1015,8 @@ public partial class MainWindow : Window
 
     void UpdateBgCount()
     {
-        int n = TransJobs.CountOther(_ytId);
+        int n = TransJobs.Snapshot().Select(j => j.Id).Concat(TransJobs.Entries.Where(x => x.Queued || x.FetchCts != null).Select(x => x.Id))
+            .Where(x => x != _ytId).Distinct().Count();
         BgText.Text = n > 0 ? $"백그라운드 번역 {n}" : "";
         BgText.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -827,12 +1033,15 @@ public partial class MainWindow : Window
     {
         if (_state == null || _frags == null) return;
         var list = new List<Cue>();
+        bool translating = _ytId != null && TransJobs.Find(_ytId) is { } run && !run.Cts.IsCancellationRequested;
         foreach (var c in _state.Chunks)
         {
             if (c.Cues != null) list.AddRange(c.Cues.Select(r => new Cue { S = r.s, E = r.e, En = r.en, Ko = r.ko, Noise = r.noise }));
-            else if (c.Failed == true) for (int i = c.A; i < c.B; i++) list.Add(new Cue { S = _frags[i].S, E = _frags[i].E, En = _frags[i].Text });
+            else if (c.Failed == true || !translating)   // not translated (yet): English only
+                for (int i = c.A; i < c.B; i++) list.Add(new Cue { S = _frags[i].S, E = _frags[i].E, En = _frags[i].Text });
             else for (int i = c.A; i < c.B; i++) list.Add(new Cue { S = _frags[i].S, E = _frags[i].E, En = _frags[i].Text, Ko = Strings.Translating, Pending = true });
         }
+        list = SoundTags.Merge(list);
         double targetS = _target >= 0 && _target < _cues.Count ? _cues[_target].S : -1;
         SetCues(list);
         if (targetS >= 0) _target = Math.Max(0, LastBefore(targetS + 0.01));
@@ -961,8 +1170,8 @@ public partial class MainWindow : Window
         int i = IdxAt(t);
         bool pending = i >= 0 && _cues[i].Pending;
         bool noise = i >= 0 && _cues[i].Noise;
-        SubEn.Text = i >= 0 && (_showEn || noise) ? (noise ? "♪" : _cues[i].En) : "";
-        SubKo.Text = i >= 0 && _showKo && !noise ? _cues[i].Ko : "";
+        SubEn.Text = i >= 0 && (_showEn || noise) ? _cues[i].En : "";   // noise: "♪" or sound tags like "[Music]"
+        SubKo.Text = i >= 0 && _showKo && (!noise || _cues[i].Ko != _cues[i].En) ? _cues[i].Ko : "";
         SubPanel.Opacity = noise ? 0.5 : 1.0;
         SubKo.Foreground = pending ? DimBrush : KoBrush;
         SubKo.FontSize = pending ? 18 : 26;
@@ -1053,7 +1262,7 @@ public partial class MainWindow : Window
     {
         if (e.Kind == "youtube" && e.VideoId != null) _ = OpenYouTubeAsync(e.VideoId);
         else if (File.Exists(e.Source)) LoadVideo(e.Source);
-        else MessageBox.Show(this, "파일을 찾을 수 없어요:\n" + e.Source, "기록", MessageBoxButton.OK, MessageBoxImage.Warning);
+        else MessageBox.Show(this, "파일을 찾을 수 없어요:\n" + e.Source, "번역 기록", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     // =====================================================================
@@ -1095,10 +1304,50 @@ public partial class MainWindow : Window
         var dlg = new OpenFileDialog { Filter = "영상 파일|*.mp4;*.mkv;*.avi;*.wmv;*.mov;*.m4v|모든 파일|*.*" };
         if (dlg.ShowDialog(this) == true) LoadVideo(dlg.FileName);
     }
-    void YouTube_Click(object s, RoutedEventArgs e) => _ = OpenYouTubeAsync(UrlBox.Text);
+
+    // ---------- YouTube in Chrome, link back on return ----------
+    void Browse_Click(object s, RoutedEventArgs e) => ChromeLink.OpenYouTube();
+
+    readonly HashSet<string> _offered = new();
+    DateTime _lastLinkCheck;
+    bool _wasActivated;
+
+    /// <summary>Back in the app: the URL of the front Chrome tab (address bar only) or a YouTube link on the clipboard
+    /// goes into the link box with [열기] lit. Nothing plays by itself.</summary>
+    async void Window_Activated(object? s, EventArgs e)
+    {
+        if (!_wasActivated) { _wasActivated = true; return; }   // launch: only coming back to the app offers a link
+        if (DateTime.UtcNow - _lastLinkCheck < TimeSpan.FromSeconds(1)) return;
+        _lastLinkCheck = DateTime.UtcNow;
+        string? clip = null;
+        try { if (Clipboard.ContainsText()) clip = Clipboard.GetText(); } catch { }
+        var chrome = await ChromeLink.FrontTabUrlAsync(TimeSpan.FromSeconds(1.5));
+        foreach (var raw in new[] { chrome, clip })
+        {
+            var url = ChromeLink.YouTubeUrl(raw);
+            if (url == null) continue;
+            var id = YouTube.ParseId(url); var list = YouTube.ParseList(url);
+            if (id != null && id == _ytId && (list == null || _offer?.Id == list || PlaylistBar.Visibility == Visibility.Visible)) continue;   // already on screen
+            if (!_offered.Add(url) || UrlBox.Text.Trim() == url) continue;
+            UrlBox.Text = url;
+            UrlBox.Focus(); UrlBox.SelectAll();
+            BOpenLink.Background = OnBg; BOpenLink.Foreground = OnFg;
+            Log("link offered from " + (raw == chrome ? "chrome" : "clipboard"));
+            return;
+        }
+    }
+
+    void OpenLink_Click(object s, RoutedEventArgs e) { OpenUrlBox(); }
+    void OpenUrlBox()
+    {
+        BOpenLink.ClearValue(BackgroundProperty); BOpenLink.ClearValue(ForegroundProperty);
+        _ = OpenYouTubeAsync(UrlBox.Text);
+        Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this);
+    }
+
     void UrlBox_KeyDown(object s, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter) { _ = OpenYouTubeAsync(UrlBox.Text); Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); e.Handled = true; }
+        if (e.Key == Key.Enter) { OpenUrlBox(); e.Handled = true; }
         else if (e.Key == Key.Escape) { Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); e.Handled = true; }
     }
     void History_Click(object s, RoutedEventArgs e)
@@ -1164,7 +1413,7 @@ public partial class MainWindow : Window
 
     /// <summary>Quota of every installed engine, fetched in parallel, so switching the model box shows the numbers at once.</summary>
     Task RefreshAllUsageAsync(bool force) =>
-        Task.WhenAll(Engines.Order.Where(b => b is "cli" or "agy" or "codex" && Engines.Installed(b)).Select(b => FetchUsageForAsync(b, force)));
+        Task.WhenAll(Engines.Order.Where(b => b is "cli" or "agy" or "codex" or "grok" && Engines.Installed(b)).Select(b => FetchUsageForAsync(b, force)));
 
     bool _fillingModels;
     /// <summary>All usable engines' models in one list: "Claude · Opus 5.5", "Antigravity · …", "Codex · …" (API only with a key).</summary>
@@ -1192,6 +1441,8 @@ public partial class MainWindow : Window
         ModelBox.ToolTip = lines.Any() ? string.Join("\n", lines) : null;
     }
     void ModelBox_DropDownOpened(object? s, EventArgs e) => _ = RefreshEnginesAsync();
+    /// <summary>Settings: a login finished, refill the model list (engine checks already refreshed).</summary>
+    public void EnginesChanged() { if (!ModelBox.IsDropDownOpen) FillModelBox(); }
     void ModelBox_DropDownClosed(object? s, EventArgs e) => FillModelBox();
     void ModelBox_SelectionChanged(object s, SelectionChangedEventArgs e)
     {
@@ -1206,18 +1457,26 @@ public partial class MainWindow : Window
             if (engineChanged) _ = RefreshUsageAsync(force: true);
         }
     }
+    static string NotTranslatedText(TranslationState st)
+    {
+        int done; lock (st) done = st.Chunks.Count(c => c.Cues != null);
+        return done == 0 ? "번역 안 됨" : $"번역 {done}/{st.Chunks.Count}";
+    }
+
+    /// <summary>[번역 시작]: missing parts only; a finished video is translated again (after asking).</summary>
     void Retranslate_Click(object s, RoutedEventArgs e)
     {
         if (_ytId == null || _frags == null || _state == null) return;
-        if (MessageBox.Show(this, $"{_settings.ModelOption.Short}({_settings.BackendLabel})로 다시 번역할까요?",
-                "다시 번역", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        if (!_state.Complete && TransJobs.Find(_ytId) is { } now && !now.Cts.IsCancellationRequested) { SetStatus(now.Status); return; }   // already translating
+        if (_state.Complete && MessageBox.Show(this, $"{_settings.ModelOption.Short}({_settings.BackendLabel})로 다시 번역할까요?",
+                "번역 시작", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         CancelJob();
         TransJobs.Find(_ytId)?.Cts.Cancel();
         // unfinished (failed or missing chunks): translate only those; finished: start over
         if (_state.Complete) lock (_state) { foreach (var c in _state.Chunks) { c.Cues = null; c.Model = null; } YouTube.SaveState(_ytId, _state); }
-        RebuildCues();
         _openClock.Restart(); _firstReported = false;
         StartJob(_ytId, _meta ?? new VideoMeta(_ytId, "", 0, ""), _frags, _state);
+        RebuildCues();
     }
     void NoticeClose_Click(object s, RoutedEventArgs e) => NoticeBar.Visibility = Visibility.Collapsed;
     void FromStart_Click(object s, RoutedEventArgs e) => FromStart();
@@ -1233,11 +1492,133 @@ public partial class MainWindow : Window
 
     void CueList_Click(object s, MouseButtonEventArgs e)
     {
+        // a word of the English line: look it up instead of seeking
+        for (var d = e.OriginalSource as DependencyObject; d != null && d != CueList; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            if (d is TextBlock { Tag: "en" } tb)
+            {
+                if (WordAt(tb, e.GetPosition(tb)) is { } w) { LookUp(w); e.Handled = true; return; }
+                break;
+            }
         if (ItemsControl.ContainerFromElement(CueList, (DependencyObject)e.OriginalSource) is ListBoxItem item)
             Go(CueList.ItemContainerGenerator.IndexFromContainer(item));
         e.Handled = true;
     }
     void Video_Click(object s, MouseButtonEventArgs e) => TogglePlay();
+
+    // ---------- volume ----------
+    bool _loadingVol;
+    readonly DispatcherTimer _volHide = new() { Interval = TimeSpan.FromSeconds(1.5) };
+
+    void ApplyVolume(bool save = true)
+    {
+        _local.SetVolume(_settings.Volume, _settings.Muted);
+        if (_yt.Ready) _yt.SetVolume(_settings.Volume, _settings.Muted);
+        ShowMute();
+        VolText.Text = _settings.Muted ? "0%" : $"{_settings.Volume}%";
+        _volHide.Stop(); _volHide.Tick -= HideVol; _volHide.Tick += HideVol; _volHide.Start();
+        if (save) { try { var f = AppSettings.Load(); f.Volume = _settings.Volume; f.Muted = _settings.Muted; f.Save(); } catch { } }
+    }
+    void HideVol(object? s, EventArgs e) { _volHide.Stop(); VolText.Text = ""; }
+    void ShowMute() => MuteIcon.Text = _settings.Muted || _settings.Volume == 0 ? "\uE74F" : "\uE767";
+
+    void Vol_ValueChanged(object s, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loadingVol) return;
+        _settings.Volume = (int)Math.Round(e.NewValue);
+        if (_settings.Muted && _settings.Volume > 0) _settings.Muted = false;   // moving the slider unmutes
+        ApplyVolume();
+    }
+    void StepVolume(int d)
+    {
+        _settings.Muted = false;
+        VolSlider.Value = Math.Clamp(_settings.Volume + d, 0, 100);   // → Vol_ValueChanged
+        ApplyVolume();
+    }
+    void ToggleMute() { _settings.Muted = !_settings.Muted; ApplyVolume(); }
+    void Mute_Click(object s, RoutedEventArgs e) => ToggleMute();
+
+    // ---------- English dictionary (Naver, shown in our own panel) ----------
+    int _dictSeq;
+    string? _dictAudio;
+    System.Windows.Media.MediaPlayer? _dictPlayer;
+
+    async void LookUp(string word)
+    {
+        word = word.Trim();
+        if (word.Length == 0) return;
+        int seq = ++_dictSeq;
+        DictBox.Text = word;
+        DictWord.Text = word; DictPhon.Text = ""; BDictAudio.Visibility = Visibility.Collapsed; _dictAudio = null;
+        DictBody.Inlines.Clear();
+        DictPanel.Visibility = Visibility.Visible;
+        DictEntry? e;
+        try { e = await NaverDict.LookUpAsync(word); }
+        catch (Exception ex)
+        {
+            if (seq != _dictSeq) return;
+            Log("dictionary: " + ex.Message);
+            DictBody.Inlines.Clear(); DictBody.Inlines.Add(new System.Windows.Documents.Run("사전에 연결하지 못했어요") { Foreground = DimBrush });
+            return;
+        }
+        if (seq != _dictSeq) return;   // a newer lookup is on the way
+        DictBody.Inlines.Clear();
+        if (e == null)
+        {
+            DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush });
+            return;
+        }
+        DictWord.Text = e.Word; DictPhon.Text = e.Phonetic ?? "";
+        _dictAudio = e.Audio; BDictAudio.Visibility = e.Audio != null ? Visibility.Visible : Visibility.Collapsed;
+        int k = 0;
+        foreach (var s in e.Senses)
+        {
+            if (DictBody.Inlines.Count > 0) DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+            if (s.Pos.Length > 0) DictBody.Inlines.Add(new System.Windows.Documents.Run(s.Pos + "  ") { Foreground = OnBg });
+            DictBody.Inlines.Add(new System.Windows.Documents.Run(string.Join("  ", s.Means.Select(m => $"{++k}. {m}"))));
+        }
+        if (e.Example != null)
+        {
+            DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+            DictBody.Inlines.Add(new System.Windows.Documents.Run(e.Example) { FontFamily = new FontFamily("Arial"), FontStyle = FontStyles.Italic, Foreground = DimBrush });
+            if (e.ExampleKo != null) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run(e.ExampleKo) { Foreground = KoBrush }); }
+        }
+    }
+
+    void DictAudio_Click(object s, RoutedEventArgs e)
+    {
+        if (_dictAudio == null) return;
+        _dictPlayer ??= new System.Windows.Media.MediaPlayer();
+        _dictPlayer.Open(new Uri(_dictAudio));
+        _dictPlayer.Play();
+    }
+
+    void DictSearch_Click(object s, RoutedEventArgs e) => LookUp(DictBox.Text);
+    void DictClose_Click(object s, RoutedEventArgs e) => DictPanel.Visibility = Visibility.Collapsed;
+    void DictBox_KeyDown(object s, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { LookUp(DictBox.Text); e.Handled = true; }
+        else if (e.Key == Key.Escape) { Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); e.Handled = true; }
+    }
+
+    /// <summary>The word under the mouse in a TextBlock (null over empty space): letters, digits, ' and -; lower-cased except "I".</summary>
+    static string? WordAt(TextBlock tb, Point p)
+    {
+        var pos = tb.GetPositionFromPoint(p, false);
+        if (pos == null) return null;
+        static bool W(char c) => char.IsLetterOrDigit(c) || c is '\'' or '’' or '-';
+        var back = pos.GetTextInRun(System.Windows.Documents.LogicalDirection.Backward); var fwd = pos.GetTextInRun(System.Windows.Documents.LogicalDirection.Forward);
+        int a = back.Length; while (a > 0 && W(back[a - 1])) a--;
+        int b = 0; while (b < fwd.Length && W(fwd[b])) b++;
+        var w = (back[a..] + fwd[..b]).Trim('\'', '’', '-');
+        if (w.EndsWith("'s") || w.EndsWith("’s")) w = w[..^2];
+        if (!w.Any(char.IsLetter)) return null;
+        return w == "I" ? w : w.ToLowerInvariant();
+    }
+
+    void SubEn_Click(object s, MouseButtonEventArgs e)
+    {
+        if (WordAt(SubEn, e.GetPosition(SubEn)) is { } w) { LookUp(w); e.Handled = true; }
+    }
 
     void Window_Drop(object s, DragEventArgs e)
     {
@@ -1247,7 +1628,7 @@ public partial class MainWindow : Window
 
     static Key WebKey(string key, string code) => code switch
     {
-        "ArrowLeft" => Key.Left, "ArrowRight" => Key.Right, "Space" => Key.Space, "Home" => Key.Home,
+        "ArrowLeft" => Key.Left, "ArrowRight" => Key.Right, "ArrowUp" => Key.Up, "ArrowDown" => Key.Down, "Space" => Key.Space, "Home" => Key.Home,
         _ when code.StartsWith("Key") && Enum.TryParse<Key>(code[3..], out var k) => k,
         _ => Key.None,
     };
@@ -1261,6 +1642,7 @@ public partial class MainWindow : Window
             Key.S => () => Slow_Click(this, new()), Key.E => () => En_Click(this, new()),
             Key.K => () => Ko_Click(this, new()), Key.O => () => Open_Click(this, new()),
             Key.H => () => History_Click(this, new()), Key.B => ShowBackgroundWindow,
+            Key.Up => () => StepVolume(5), Key.Down => () => StepVolume(-5), Key.M => ToggleMute,
             _ => null,
         };
         a?.Invoke();
@@ -1331,6 +1713,7 @@ public partial class MainWindow : Window
     // ---------- local media events ----------
     void Player_MediaOpened(object s, RoutedEventArgs e)
     {
+        _local.SetVolume(_settings.Volume, _settings.Muted);
         if (Player.NaturalDuration.HasTimeSpan) _local.Duration = Player.NaturalDuration.TimeSpan.TotalSeconds;
         if (_hist != null && _local.Duration > 0) _hist.Duration = _local.Duration;
         if (_pauseOnOpen)

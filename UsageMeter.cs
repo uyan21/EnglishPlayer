@@ -28,7 +28,8 @@ public sealed record UsageInfo(int SessionLeft, int WeekLeft, string? SessionRes
         {
             var claude = ClaudeCliBackend.FindClaude();
             if (claude == null) return null;
-            var (exe, args) = ClaudeAuth.Cmd(claude, ["-p", "/usage", "--output-format", "json"]);
+            var (exe, args) = ClaudeAuth.Cmd(claude, ["-p", "/usage", "--output-format", "json",
+                "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]);   // no MCP servers, hooks or plugins start
             var r = await Proc.RunAsync(exe, args, workDir: Util.Dir(Util.LocalData, "work"),
                 timeout: TimeSpan.FromSeconds(45), env: ClaudeAuth.Env(), ct: ct);
             var j = System.Text.Json.Nodes.JsonNode.Parse(r.Out);

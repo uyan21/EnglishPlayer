@@ -41,18 +41,50 @@ public sealed class AppSettings
         new("gpt-6-luna", "gpt-6-luna", "", "GPT-6 Luna", "GPT-6 Luna"),
     ];
 
-    public static readonly ModelOption[] GrokModels =
-    [
-        new("grok-4.6", "grok-4.6", "", "Grok 4.6", "Grok 4.6"),
-        new("grok-4.5", "grok-4.5", "", "Grok 4.5", "Grok 4.5"),
-    ];
+    /// <summary>Grok's models change with the account: read from `grok models` (default first) and cached.
+    /// Until known, one entry with no model id = the CLI's own default.</summary>
+    public static readonly ModelOption GrokDefault = new("default", "", "", "Grok 기본 모델", "기본");
+    public static ModelOption[] GrokModels { get; private set; } = LoadGrokModels();
+    static string GrokCache => Path.Combine(Util.LocalData, "grok-models.json");
+    static ModelOption[] LoadGrokModels()
+    {
+        try { if (JsonSerializer.Deserialize<ModelOption[]>(File.ReadAllText(GrokCache)) is { Length: > 0 } c) return c; } catch { }
+        return [GrokDefault];
+    }
+    /// <summary>Parses `grok models` ("Default model: x", "Available models:" then one id per line, "(default)" marked).</summary>
+    public static void SetGrokModels(string modelsOutput)
+    {
+        var ids = new List<string>(); string? def = null; bool list = false;
+        foreach (var raw in modelsOutput.Replace("\r", "").Split('\n'))
+        {
+            var line = raw.Trim();
+            var dm = System.Text.RegularExpressions.Regex.Match(line, @"^Default model:\s*(\S+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (dm.Success) { def = dm.Groups[1].Value; continue; }
+            if (line.StartsWith("Available models", StringComparison.OrdinalIgnoreCase)) { list = true; continue; }
+            if (!list) continue;
+            var m = System.Text.RegularExpressions.Regex.Match(line, @"^[*\-•]?\s*([A-Za-z0-9][\w.\-:/]*)\s*(\(default\))?\s*$");
+            if (!m.Success) continue;
+            ids.Add(m.Groups[1].Value);
+            if (m.Groups[2].Success) def ??= m.Groups[1].Value;
+        }
+        if (ids.Count == 0) return;
+        if (def != null && ids.Remove(def)) ids.Insert(0, def);
+        var models = ids.Distinct().Select(id =>
+        {
+            var label = id.StartsWith("grok-", StringComparison.OrdinalIgnoreCase) ? "Grok " + id[5..] : id;
+            return new ModelOption(id, id, "", label, label);
+        }).ToArray();
+        if (models.SequenceEqual(GrokModels)) return;
+        GrokModels = models;
+        try { Util.AtomicWrite(GrokCache, JsonSerializer.Serialize(models, Util.Json)); } catch { }
+    }
 
     /// <summary>"cli" = Claude Code (subscription), "api" = Claude Messages API (API key), "agy" = Google Antigravity CLI, "codex" = OpenAI Codex CLI, "grok" = xAI Grok CLI.</summary>
     public string Backend { get; set; } = "cli";
     public string Model { get; set; } = "opus";
     public string AgyModel { get; set; } = "gemini-4-hydrogen-medium";
     public string CodexModel { get; set; } = "gpt-5.6-luna";
-    public string GrokModel { get; set; } = "grok-4.6";
+    public string GrokModel { get; set; } = "default";
 
     public static ModelOption[] ModelsFor(string backend) => backend switch { "agy" => AgyModels, "codex" => CodexModels, "grok" => GrokModels, _ => Models };
     [JsonIgnore] public string CurrentModelKey
@@ -60,17 +92,20 @@ public sealed class AppSettings
         get => Backend switch { "agy" => AgyModel, "codex" => CodexModel, "grok" => GrokModel, _ => Model };
         set { switch (Backend) { case "agy": AgyModel = value; break; case "codex": CodexModel = value; break; case "grok": GrokModel = value; break; default: Model = value; break; } }
     }
-    /// <summary>Engines with a zero-cost usage source (Claude, Antigravity, Codex).</summary>
-    [JsonIgnore] public bool ShowsUsage => Backend is "cli" or "agy" or "codex";
+    /// <summary>Engines with a zero-cost usage source (Claude, Antigravity, Codex, Grok).</summary>
+    [JsonIgnore] public bool ShowsUsage => Backend is "cli" or "agy" or "codex" or "grok";
     public bool CheckUpdates { get; set; } = true;
     public bool AutoScroll { get; set; } = true;
-    /// <summary>How many translation jobs may run at the same time (1–8).</summary>
+    /// <summary>How many translation chunks may run at the same time (1–16).</summary>
     public int MaxConcurrent { get; set; } = 3;
     public DateTime LastUpdateCheck { get; set; }
     /// <summary>Last successful yt-dlp self-update check (UTC); the automatic check runs at most every 6 h.</summary>
     public DateTime LastYtDlpCheck { get; set; }
     /// <summary>Last known YouTube sign-in state of the app's WebView2 profile (display only; the cookies are the truth).</summary>
     public bool YouTubeSignedIn { get; set; }
+    /// <summary>Player volume 0–100 and mute, applied to every video.</summary>
+    public int Volume { get; set; } = 100;
+    public bool Muted { get; set; }
 
     [JsonIgnore] public ModelOption ModelOption => ModelsFor(Backend).FirstOrDefault(m => m.Key == CurrentModelKey) ?? (Backend is "agy" or "codex" or "grok" ? ModelsFor(Backend)[0] : Models[2]);
     public static string LabelFor(string backend) => backend switch { "api" => "API", "agy" => "Antigravity", "codex" => "Codex", "grok" => "Grok", _ => "Claude Code" };

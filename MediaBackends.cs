@@ -17,6 +17,7 @@ public interface IMediaBackend
     void Pause();
     void Seek(double t);
     void SetRate(double r);
+    void SetVolume(int percent, bool muted);
 }
 
 public sealed class LocalBackend(MediaElement me) : IMediaBackend
@@ -29,6 +30,7 @@ public sealed class LocalBackend(MediaElement me) : IMediaBackend
     public void Pause() { me.Pause(); _playing = false; }
     public void Seek(double t) => me.Position = TimeSpan.FromSeconds(Math.Max(0, t));
     public void SetRate(double r) => me.SpeedRatio = r;
+    public void SetVolume(int percent, bool muted) { me.Volume = Math.Clamp(percent, 0, 100) / 100.0; me.IsMuted = muted; }
     public void MarkPaused() => _playing = false;
 }
 
@@ -44,6 +46,9 @@ public sealed class YouTubeBackend : IMediaBackend
     public string VideoId { get; private set; } = "";
     public double Duration { get; private set; }
     public bool Ready { get; private set; }
+    /// <summary>Volume / mute as the embedded player last reported them (-1 = not known yet).</summary>
+    public int ReportedVolume { get; private set; } = -1;
+    public bool ReportedMuted { get; private set; }
     public event Action? OnReady;
     public event Action<int>? OnError;
     public event Action? OnClick;
@@ -126,6 +131,7 @@ public sealed class YouTubeBackend : IMediaBackend
                 _state = m["s"]!.GetValue<int>();
                 _rate = m["r"]?.GetValue<double>() ?? 1;
                 Duration = m["d"]?.GetValue<double>() ?? Duration;
+                if (m["v"] is { } v) { ReportedVolume = (int)v.GetValue<double>(); ReportedMuted = m["m"]?.GetValue<bool>() ?? false; }
                 break;
             case "ready":
                 Ready = true; Duration = m["d"]?.GetValue<double>() ?? 0;
@@ -159,6 +165,8 @@ public sealed class YouTubeBackend : IMediaBackend
         Js($"ep.seekPaused({t.ToString(System.Globalization.CultureInfo.InvariantCulture)})");
     }
     public void SetRate(double r) { _t = Position; _stamp = Now; _rate = r; Js($"ep.rate({r.ToString(System.Globalization.CultureInfo.InvariantCulture)})"); }
+    /// <summary>The IFrame player keeps its own volume per load: call again once it is ready.</summary>
+    public void SetVolume(int percent, bool muted) => Js($"ep.vol({Math.Clamp(percent, 0, 100)},{(muted ? "true" : "false")})");
     public void Stop() { if (_wv.CoreWebView2 != null) _wv.CoreWebView2.Navigate("about:blank"); _state = -1; Ready = false; }
 
     // The shield div keeps focus and clicks out of the cross-origin iframe, so our keys keep working.
@@ -178,13 +186,14 @@ public sealed class YouTubeBackend : IMediaBackend
             playerVars:{autoplay:0,controls:0,disablekb:1,fs:0,rel:0,iv_load_policy:3,cc_load_policy:0,playsinline:1,start:start,origin:location.origin},
             events:{
               onReady:()=>{hideCc();post({type:'ready',d:player.getDuration()});
-                setInterval(()=>{try{post({type:'t',t:player.getCurrentTime(),d:player.getDuration(),s:player.getPlayerState(),r:player.getPlaybackRate()})}catch(e){}},50);},
+                setInterval(()=>{try{post({type:'t',t:player.getCurrentTime(),d:player.getDuration(),s:player.getPlayerState(),r:player.getPlaybackRate(),v:player.getVolume(),m:player.isMuted()})}catch(e){}},50);},
               onStateChange:e=>{if(e.data===1)hideCc();post({type:'state',s:e.data})},
               onError:e=>post({type:'error',code:e.data})}});
         }
         function hideCc(){try{player.unloadModule('captions');player.unloadModule('cc')}catch(e){}}
         window.ep={play:()=>player&&player.playVideo(),pause:()=>player&&player.pauseVideo(),
-          seek:t=>player&&player.seekTo(t,true),seekPaused:t=>{if(player){player.seekTo(t,true);player.pauseVideo()}},rate:r=>player&&player.setPlaybackRate(r)};
+          seek:t=>player&&player.seekTo(t,true),seekPaused:t=>{if(player){player.seekTo(t,true);player.pauseVideo()}},rate:r=>player&&player.setPlaybackRate(r),
+          vol:(v,m)=>{if(player){player.setVolume(v);if(m)player.mute();else player.unMute()}}};
         const sh=document.getElementById('shield');
         sh.addEventListener('click',()=>{sh.focus();post({type:'click'})});
         document.addEventListener('keydown',e=>{if(e.ctrlKey||e.altKey||e.metaKey)return;post({type:'key',key:e.key,code:e.code});e.preventDefault();});

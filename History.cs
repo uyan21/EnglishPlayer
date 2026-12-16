@@ -19,12 +19,22 @@ public sealed class HistoryEntry : System.ComponentModel.INotifyPropertyChanged
     public int LastCue { get; set; } = -1;
     public string LastCueText { get; set; } = "";
     public DateTime LastWatched { get; set; }
+    /// <summary>Playlist it was queued from with [전부 번역] (grouped under that playlist in the history window).</summary>
+    public string? PlaylistId { get; set; }
+    public int PlaylistIndex { get; set; } = -1;
+
+    [JsonIgnore] public bool IsChild { get; set; }
+    [JsonIgnore] public System.Windows.Thickness Indent => IsChild ? new(26, 0, 0, 0) : default;
+    [JsonIgnore] public System.Windows.Visibility CueVisible => LastCueText.Length > 0 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
 
     [JsonIgnore] public double Percent => Duration > 0 ? Math.Min(100, MaxPos / Duration * 100) : 0;
-    [JsonIgnore] public string ProgressText => Duration > 0 ? $"{Util.Fmt(LastPos)} / {Util.Fmt(Duration)} ({Percent:0}%)" : Util.Fmt(LastPos);
-    [JsonIgnore] public string WhenText => LastWatched.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    [JsonIgnore] public string ProgressText => LastWatched == default ? (Duration > 0 ? Util.Fmt(Duration) : "") : Duration > 0 ? $"{Util.Fmt(LastPos)} / {Util.Fmt(Duration)} ({Percent:0}%)" : Util.Fmt(LastPos);
+    [JsonIgnore] public string WhenSep => LastWatched == default ? "" : "  ·  ";
+    [JsonIgnore] public string WhenText => LastWatched == default ? "" : LastWatched.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
     string _trans = "";
-    [JsonIgnore] public string TransText { get => _trans; set { if (_trans == value) return; _trans = value; PropertyChanged?.Invoke(this, new(nameof(TransText))); PropertyChanged?.Invoke(this, new(nameof(TransVisible))); } }
+    [JsonIgnore] public string TransText { get => _trans; set { if (_trans == value) return; _trans = value; PropertyChanged?.Invoke(this, new(nameof(TransText))); PropertyChanged?.Invoke(this, new(nameof(TransVisible))); PropertyChanged?.Invoke(this, new(nameof(TransFg))); PropertyChanged?.Invoke(this, new(nameof(TransBg))); } }
+    [JsonIgnore] public string TransFg => _trans is "자막 없음" or "오류" || _trans.StartsWith("번역 실패") ? "#E07A6F" : _trans is "대기" ? "#8B8F98" : "#7BC47F";
+    [JsonIgnore] public string TransBg => _trans is "자막 없음" or "오류" || _trans.StartsWith("번역 실패") ? "#3A2422" : _trans is "대기" ? "#2A2E36" : "#1F2D22";
     [JsonIgnore] public System.Windows.Visibility TransVisible => _trans.Length > 0 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
     [JsonIgnore] public string KindText => Kind == "youtube" ? "유튜브" : "파일";
 }
@@ -53,6 +63,29 @@ public static class HistoryStore
             all.RemoveAll(x => x.Key == e.Key);
             all.Insert(0, e);
             Util.AtomicWrite(FilePath, JsonSerializer.Serialize(all.OrderByDescending(x => x.LastWatched).ToList(), Util.Json));
+        }
+    }
+
+    /// <summary>Tags the history rows of these videos with their playlist (one write).</summary>
+    public static void TagPlaylist(string playlistId, IReadOnlyList<string> videoIds)
+    {
+        lock (Gate)
+        {
+            var all = Load(); bool any = false;
+            var pos = videoIds.Select((v, i) => (v, i)).GroupBy(x => x.v).ToDictionary(g => g.Key, g => g.First().i);
+            foreach (var e in all)
+                if (e.VideoId != null && pos.TryGetValue(e.VideoId, out var i)) { e.PlaylistId = playlistId; e.PlaylistIndex = i; any = true; }
+            if (any) Util.AtomicWrite(FilePath, JsonSerializer.Serialize(all, Util.Json));
+        }
+    }
+
+    public static void DeleteMany(IEnumerable<string> keys)
+    {
+        var set = keys.ToHashSet();
+        lock (Gate)
+        {
+            var all = Load();
+            if (all.RemoveAll(x => set.Contains(x.Key)) > 0) Util.AtomicWrite(FilePath, JsonSerializer.Serialize(all, Util.Json));
         }
     }
 
@@ -109,15 +142,22 @@ public static class ClaudeAuth
         || msg.Contains("too many requests", StringComparison.OrdinalIgnoreCase) || msg.Contains("quota", StringComparison.OrdinalIgnoreCase)
         || msg.Contains("한도");
 
-    /// <summary>Open a visible console running `claude auth login` (Windows Terminal if present).</summary>
-    public static void OpenLoginConsole()
+    /// <summary>Open a visible console running the engine's own login (`claude auth login`, `agy login`, `codex login`, `grok login`; Windows Terminal if present).</summary>
+    public static void OpenLoginConsole(string backend = "cli")
     {
-        var claude = ClaudeCliBackend.FindClaude() ?? throw new Exception("Claude Code가 설치되어 있지 않아요.");
-        var cmdLine = $"\"{claude}\" auth login";
+        var exe = backend switch
+        {
+            "agy" => AgyBackend.FindAgy() ?? throw new Exception("Antigravity(agy)를 찾지 못했어요"),
+            "codex" => CodexBackend.FindCodex() ?? throw new Exception("Codex(codex)를 찾지 못했어요"),
+            "grok" => GrokBackend.FindGrok() ?? throw new Exception("Grok(grok)를 찾지 못했어요"),
+            _ => ClaudeCliBackend.FindClaude() ?? throw new Exception("Claude Code가 설치되어 있지 않아요."),
+        };
+        var cmdLine = backend == "cli" ? $"\"{exe}\" auth login" : $"\"{exe}\" login";
+        var title = $"{AppSettings.LabelFor(backend)} 로그인";
         var wt = Util.FindOnPath("wt.exe")
                  ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
         var psi = File.Exists(wt)
-            ? new System.Diagnostics.ProcessStartInfo(wt) { UseShellExecute = true, ArgumentList = { "-w", "new", "--size", "100,28", "--title", "Claude 로그인", "cmd", "/k", cmdLine } }
+            ? new System.Diagnostics.ProcessStartInfo(wt) { UseShellExecute = true, ArgumentList = { "-w", "new", "--size", "100,28", "--title", title, "cmd", "/k", cmdLine } }
             : new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = true, ArgumentList = { "/k", cmdLine } };
         psi.WorkingDirectory = Util.Dir(Util.LocalData, "work");
         System.Diagnostics.Process.Start(psi);
@@ -139,6 +179,7 @@ public static class ClaudeAuth
                 var gr = await Proc.RunAsync(gx, ga, workDir: Util.Dir(Util.LocalData, "work"), timeout: TimeSpan.FromSeconds(30), ct: ct);
                 var gt = (gr.Out + " " + gr.Err).Trim();
                 if (gt.Contains("not authenticated", StringComparison.OrdinalIgnoreCase)) return (State.LoggedOut, gt);
+                if (gr.Code == 0) AppSettings.SetGrokModels(gr.Out);   // the account's model list
                 return gr.Code == 0 ? (State.LoggedIn, "") : (State.Unknown, gt);
             }
             var codex = CodexBackend.FindCodex();

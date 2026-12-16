@@ -73,9 +73,17 @@ public sealed class BgEntry
     public int Total { get; set; }
     public bool Background { get; set; }
     public CancellationTokenSource? FetchCts { get; set; }
+    /// <summary>Playlist this row came from (bulk queue), else null.</summary>
+    public string? Batch { get; set; }
+    /// <summary>Waiting in the playlist queue: captions are fetched only when it gets its turn.</summary>
+    public bool Queued { get; set; }
+    public string BackendKey { get; set; } = "";
+    public string ModelKey { get; set; } = "";
+    public bool Active => Queued || FetchCts != null || Job != null;
+    public bool IsFailed => Final.StartsWith("오류") || Final.StartsWith("번역 실패") || Final == "자막 없음";
 }
 
-public sealed record BgSaved(string Id, string Backend, string Model);
+public sealed record BgSaved(string Id, string Backend, string Model, string? Batch = null, string? Title = null);
 
 /// <summary>Background jobs that were not finished when the app closed (resumed on the next start).</summary>
 public static class BgStore
@@ -86,13 +94,89 @@ public static class BgStore
     {
         lock (Gate) { try { return JsonSerializer.Deserialize<List<BgSaved>>(File.ReadAllText(FilePath)) ?? new(); } catch { return new(); } }
     }
-    public static void Add(string id, string backend, string model)
+    static void Write(List<BgSaved> l) { try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(l, Util.Json)); } catch { } }
+    /// <summary>Adds or updates in place (keeps the playlist tag and queue position).</summary>
+    public static void Add(string id, string backend, string model) => AddRange([new(id, backend, model)]);
+    public static void AddRange(IEnumerable<BgSaved> items)
     {
-        lock (Gate) { var l = Load(); l.RemoveAll(x => x.Id == id); l.Add(new(id, backend, model)); try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(l, Util.Json)); } catch { } }
+        lock (Gate)
+        {
+            var l = Load();
+            foreach (var x in items)
+            {
+                int i = l.FindIndex(y => y.Id == x.Id);
+                if (i < 0) l.Add(x);
+                else l[i] = x with { Batch = x.Batch ?? l[i].Batch, Title = x.Title ?? l[i].Title };
+            }
+            Write(l);
+        }
     }
-    public static void Remove(string id)
+    public static void Remove(string id) => RemoveRange([id]);
+    public static void RemoveRange(IEnumerable<string> ids)
     {
-        lock (Gate) { var l = Load(); if (l.RemoveAll(x => x.Id == id) > 0) try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(l, Util.Json)); } catch { } }
+        var set = ids.ToHashSet();
+        lock (Gate) { var l = Load(); if (l.RemoveAll(x => set.Contains(x.Id)) > 0) Write(l); }
+    }
+}
+
+public sealed class PlItem
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public double Duration { get; set; }
+    /// <summary>No English captions (bulk translation gave up on it).</summary>
+    public bool NoCaps { get; set; }
+}
+
+public sealed class Playlist
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public DateTime AddedAt { get; set; }
+    public List<PlItem> Items { get; set; } = new();
+}
+
+/// <summary>Playlists queued with [전부 번역]: the history window groups their videos under one row.</summary>
+public static class PlaylistStore
+{
+    static string FilePath => Path.Combine(Util.AppData, "playlists.json");
+    static readonly object Gate = new();
+    public static List<Playlist> Load()
+    {
+        lock (Gate) { try { return JsonSerializer.Deserialize<List<Playlist>>(File.ReadAllText(FilePath)) ?? new(); } catch { return new(); } }
+    }
+    static void Write(List<Playlist> l) { try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(l, Util.Json)); } catch { } }
+    public static void Save(Playlist p)
+    {
+        lock (Gate)
+        {
+            var l = Load();
+            var old = l.FirstOrDefault(x => x.Id == p.Id);
+            if (old != null)
+            {
+                var no = old.Items.Where(x => x.NoCaps).Select(x => x.Id).ToHashSet();
+                foreach (var it in p.Items) if (no.Contains(it.Id)) it.NoCaps = true;
+                l.Remove(old);
+            }
+            l.Insert(0, p);
+            Write(l);
+        }
+    }
+    public static void Remove(string id) { lock (Gate) { var l = Load(); if (l.RemoveAll(x => x.Id == id) > 0) Write(l); } }
+    public static void MarkNoCaps(string vid)
+    {
+        lock (Gate)
+        {
+            var l = Load(); bool any = false;
+            foreach (var it in l.SelectMany(p => p.Items).Where(x => x.Id == vid && !x.NoCaps)) { it.NoCaps = true; any = true; }
+            if (any) Write(l);
+        }
+    }
+    /// <summary>The playlist (most recent first) that holds this video, with its position.</summary>
+    public static (string id, int index)? FindFor(string vid)
+    {
+        foreach (var p in Load()) { int i = p.Items.FindIndex(x => x.Id == vid); if (i >= 0) return (p.Id, i); }
+        return null;
     }
 }
 
@@ -120,6 +204,8 @@ public static class TransJobs
     public static int CountOther(string? id) => All.Where(j => j.Id != id).Select(j => j.Id).Distinct().Count();
     public static readonly List<BgEntry> Entries = new();
     public static bool Shutdown { get; private set; }
+    /// <summary>YouTube answered 429 to a playlist caption fetch: the playlist queue waits until then.</summary>
+    public static DateTime BulkPauseUntil { get; set; }
     public static BgEntry EntryFor(string id)
     {
         var e = Entries.FirstOrDefault(x => x.Id == id);
@@ -131,7 +217,7 @@ public static class TransJobs
     {
         All.Add(j);
         var e = EntryFor(j.Id);
-        e.Job = j; e.Title = j.Title; e.Engine = j.EngineText; e.Fetch = ""; e.Final = ""; e.Total = j.State.Chunks.Count; e.Done = j.DoneChunks;
+        e.Job = j; e.Queued = false; e.Title = j.Title; e.Engine = j.EngineText; e.Fetch = ""; e.Final = ""; e.Total = j.State.Chunks.Count; e.Done = j.DoneChunks;
         if (j.Background) { e.Background = true; BgStore.Add(j.Id, j.Backend, j.Model.Key); }
         Raise();
     }
@@ -157,9 +243,25 @@ public static class TransJobs
     }
 
     /// <summary>Short text for the history list: running job, otherwise what the cache holds.</summary>
-    public static string? StatusFor(string id)
+    public static string? StatusFor(string id) => LiveStatus(id) ?? DiskStatus(id);
+
+    /// <summary>Status from memory only (job, playlist queue, result of this session); null = ask the cache.</summary>
+    public static string? LiveStatus(string id)
     {
         if (Find(id) is { } j) return j.InFlight.Count == 0 ? $"번역 대기 {j.Percent}%" : $"번역 중 {j.Percent}%";
+        var e = Entries.FirstOrDefault(x => x.Id == id);
+        if (e == null) return null;
+        if (e.Queued) return "대기";
+        if (e.FetchCts != null) return "자막 받는 중";
+        if (e.Final == "완료") return "번역 완료";
+        if (e.Final == "자막 없음") return "자막 없음";
+        if (e.Final.StartsWith("오류")) return "오류";
+        return null;
+    }
+
+    public static string? DiskStatus(string id)
+    {
+        if (!File.Exists(Path.Combine(Util.LocalData, "yt", id, "cues.json"))) return null;   // CacheDir would create the folder
         var st = YouTube.LoadState(id);
         if (st == null || st.Chunks.Count == 0) return null;
         if (st.Complete) return "번역 완료";
@@ -169,7 +271,15 @@ public static class TransJobs
     }
 
     /// <summary>Applies at once; lowering it never stops running chunks.</summary>
-    public static void SetMax(int n) { MaxRunning = Math.Clamp(n, 1, 8); Pump(); }
+    public static void SetMax(int n) { MaxRunning = Math.Clamp(n, 1, 16); Pump(); }
+
+    // ---- adaptive per-engine limit (AIMD): a rate limit halves it, every 10 successes in a row add one back ----
+    static readonly Dictionary<string, (int limit, int ok)> EngineLimit = new();
+    /// <summary>How many chunks this engine may run at once right now (the user's setting unless it was rate-limited).</summary>
+    public static int EngineCap(string backend) => EngineLimit.TryGetValue(backend, out var l) ? Math.Min(l.limit, MaxRunning) : MaxRunning;
+    static int EngineRunning(string backend) => All.Where(x => x.Backend == backend).Sum(x => x.InFlight.Count);
+    /// <summary>e.g. "Claude Code 제한 4" for throttled engines, "" when none.</summary>
+    public static string LimitText() => string.Join(", ", EngineLimit.Where(x => x.Value.limit < MaxRunning).Select(x => $"{AppSettings.LabelFor(x.Key)} 제한 {x.Value.limit}"));
 
     public static bool IsPaused(string backend) => Backoff.TryGetValue(backend, out var b) && b.until > DateTime.UtcNow;
     public static int PausedSeconds(string backend) => Backoff.TryGetValue(backend, out var b) ? Math.Max(0, (int)(b.until - DateTime.UtcNow).TotalSeconds) : 0;
@@ -178,6 +288,7 @@ public static class TransJobs
     public static int Pause(string backend)
     {
         if (IsPaused(backend)) return PausedSeconds(backend);   // another chunk already triggered it
+        EngineLimit[backend] = (Math.Max(1, EngineCap(backend) / 2), 0);
         int level = Backoff.TryGetValue(backend, out var b) ? Math.Min(b.level + 1, BackoffSecs.Length - 1) : 0;
         int secs = BackoffSecs[level];
         Backoff[backend] = (DateTime.UtcNow.AddSeconds(secs), level);
@@ -185,7 +296,19 @@ public static class TransJobs
         return secs;
     }
 
-    public static void NoteSuccess(string backend) { if (Backoff.ContainsKey(backend) && !IsPaused(backend)) Backoff.Remove(backend); }
+    public static void NoteSuccess(string backend)
+    {
+        void Go()
+        {
+            if (Backoff.ContainsKey(backend) && !IsPaused(backend)) Backoff.Remove(backend);
+            if (!EngineLimit.TryGetValue(backend, out var l)) return;
+            if (++l.ok < 10) { EngineLimit[backend] = l; return; }
+            if (l.limit + 1 >= MaxRunning) EngineLimit.Remove(backend); else EngineLimit[backend] = (l.limit + 1, 0);
+            Pump();
+        }
+        var d = Disp;
+        if (d != null && !d.CheckAccess()) d.BeginInvoke(Go); else Go();
+    }
 
     /// <summary>Slots kept free for the on-screen video: background jobs never take them.</summary>
     public static int Reserved => MaxRunning <= 2 ? 1 : 2;
@@ -209,6 +332,8 @@ public static class TransJobs
     }
 
     static bool Dispatchable(TransJob j) => j.Ready && !j.Aborted && !j.Cts.IsCancellationRequested && !IsPaused(j.Backend);
+    /// <summary>Below the engine's adaptive limit (the video on screen keeps its reserve on top of it).</summary>
+    static bool EngineFree(TransJob j) => EngineRunning(j.Backend) < EngineCap(j.Backend) + (j.Attached ? Reserved : 0);
 
     /// <summary>The on-screen video never waits for background work: it may exceed the slot limit by the reserved amount,
     /// and background jobs stay below (limit - reserved) while the on-screen video still has chunks to do.</summary>
@@ -219,7 +344,7 @@ public static class TransJobs
         if (_running < MaxRunning + Reserved && (_running < MaxRunning || onRun < MaxRunning))
             foreach (var j in on)
             {
-                if (!Dispatchable(j)) continue;
+                if (!Dispatchable(j) || !EngineFree(j)) continue;
                 int ci = j.NextChunk();
                 if (ci >= 0) return (j, ci);
             }
@@ -231,7 +356,7 @@ public static class TransJobs
         // background videos share what is left fairly (fewest chunks running first, then oldest)
         foreach (var j in All.Where(x => !x.Attached).OrderBy(x => x.InFlight.Count))
         {
-            if (!Dispatchable(j)) continue;
+            if (!Dispatchable(j) || !EngineFree(j)) continue;
             int ci = j.NextChunk();
             if (ci >= 0) return (j, ci);
         }

@@ -27,22 +27,24 @@
       <TextBlock Text="동시 번역 수" VerticalAlignment="Center"/>
     </DockPanel>
 
-    <TextBlock x:Name="LoginHead" Style="{StaticResource Head}" Text="Claude Code 로그인"/>
-    <DockPanel>
-      <Button x:Name="BLogin" DockPanel.Dock="Right" Content="로그인…" Click="Login_Click" Margin="6,0,0,0"/>
-      <Button x:Name="BCheckLogin" DockPanel.Dock="Right" Content="로그인 상태 확인" Click="CheckLogin_Click" Margin="6,0,0,0"/>
-      <TextBlock x:Name="LoginText" VerticalAlignment="Center" Text="—" TextWrapping="Wrap"/>
+    <DockPanel Margin="0,16,0,4">
+      <Button x:Name="BCheckLogin" DockPanel.Dock="Right" Content="상태 확인" Click="CheckLogin_Click"/>
+      <TextBlock Style="{StaticResource Head}" Margin="0" VerticalAlignment="Center" Text="로그인"/>
     </DockPanel>
+    <StackPanel x:Name="LoginRows"/>
 
     <TextBlock Style="{StaticResource Head}" Text="유튜브 로그인"/>
     <DockPanel>
       <Button x:Name="BYtLogout" DockPanel.Dock="Right" Content="로그아웃" Click="YtLogout_Click" Margin="6,0,0,0" IsEnabled="False"/>
-      <Button DockPanel.Dock="Right" Content="유튜브 로그인…" Click="YtLogin_Click" Margin="6,0,0,0"/>
+      <Button DockPanel.Dock="Right" Content="유튜브 로그인" Click="YtLogin_Click" Margin="6,0,0,0"/>
       <TextBlock x:Name="YtLoginText" VerticalAlignment="Center" Text="—" TextWrapping="Wrap"/>
     </DockPanel>
 
     <TextBlock Style="{StaticResource Head}" Text="API 키"/>
-    <PasswordBox x:Name="KeyBox" FontSize="13" Padding="6,4" Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}" CaretBrush="{StaticResource Text}"/>
+    <DockPanel>
+      <Button x:Name="BApiKey" DockPanel.Dock="Right" Content="API 키 받기" Click="ApiKey_Click" Margin="6,0,0,0" Visibility="Collapsed"/>
+      <PasswordBox x:Name="KeyBox" FontSize="13" Padding="6,4" Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}" CaretBrush="{StaticResource Text}"/>
+    </DockPanel>
     <TextBlock x:Name="KeyHint" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
     <CheckBox x:Name="ClearKey" Content="저장된 API 키 지우기" Margin="0,6,0,0"/>
 

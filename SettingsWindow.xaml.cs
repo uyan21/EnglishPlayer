@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 
 namespace EnglishPlayer;
 
@@ -16,8 +17,8 @@ public partial class SettingsWindow : Window
         _loading = false;
         ModelBox.ItemsSource = AppSettings.ModelsFor(s.Backend);
         ModelBox.SelectedItem = s.ModelOption;
-        ConcBox.ItemsSource = Enumerable.Range(1, 8).ToList();
-        ConcBox.SelectedItem = Math.Clamp(s.MaxConcurrent, 1, 8);
+        ConcBox.ItemsSource = Enumerable.Range(1, 16).ToList();
+        ConcBox.SelectedItem = Math.Clamp(s.MaxConcurrent, 1, 16);
         UpdChk.IsChecked = s.CheckUpdates;
         ScrollChk.IsChecked = s.AutoScroll;
         bool saved = AppSettings.HasSavedKey;
@@ -28,13 +29,15 @@ public partial class SettingsWindow : Window
             : Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") != null ? "ANTHROPIC_API_KEY 사용 중"
             : "";
         VersionText.Text = $"영어 듣기 플레이어 v{UpdateCheck.CurrentVersion} · {UpdateCheck.ModeLabel}{(YouTube.YtDlpVersion is { } yv ? " · yt-dlp " + yv : "")}";
-        Loaded += async (_, _) => { _ = ShowUsages(); await RefreshLogin(); await RefreshYouTube(); };
+        BuildLoginRows();
+        BApiKey.Visibility = s.Backend == "api" ? Visibility.Visible : Visibility.Collapsed;
+        Loaded += async (_, _) => { _ = ShowUsages(); await Task.WhenAll(RefreshLogin(), RefreshYouTube()); };
     }
 
     /// <summary>Remaining quota next to each engine's radio button.</summary>
     async Task ShowUsages()
     {
-        foreach (var (be, rb, name) in new[] { ("cli", RCli, "Claude Code (구독)"), ("agy", RAgy, "Antigravity (Google 구독)"), ("codex", RCodex, "Codex (ChatGPT 구독)") })
+        foreach (var (be, rb, name) in new[] { ("cli", RCli, "Claude Code (구독)"), ("agy", RAgy, "Antigravity (Google 구독)"), ("codex", RCodex, "Codex (ChatGPT 구독)"), ("grok", RGrok, "Grok (xAI 구독)") })
         {
             if (!Engines.Installed(be)) continue;
             var u = await Engines.UsageAsync(be);
@@ -53,37 +56,46 @@ public partial class SettingsWindow : Window
         saved.Backend = be;
         ModelBox.ItemsSource = AppSettings.ModelsFor(be);
         ModelBox.SelectedItem = saved.ModelOption;
-        await RefreshLogin();
+        BApiKey.Visibility = be == "api" ? Visibility.Visible : Visibility.Collapsed;
+        await Task.CompletedTask;
     }
 
-    async Task RefreshLogin()
+    static readonly (string be, string name)[] LoginEngines = [("cli", "Claude Code"), ("agy", "Antigravity"), ("codex", "Codex"), ("grok", "Grok")];
+    readonly Dictionary<string, (TextBlock status, Button login)> _loginRows = new();
+
+    /// <summary>One row per CLI engine, whatever engine is selected: name, state, [로그인].</summary>
+    void BuildLoginRows()
     {
-        var be = SelBackend;
-        bool claude = be == "cli";
-        LoginHead.Text = be switch { "agy" => "Antigravity 상태", "codex" => "Codex 로그인", "grok" => "Grok 로그인", "api" => "Claude Code 로그인", _ => "Claude Code 로그인" };
-        BLogin.Visibility = BCheckLogin.Visibility = (claude || be == "api") ? Visibility.Visible : Visibility.Collapsed;
-        if (be is "agy" or "codex" or "grok")
+        foreach (var (be, name) in LoginEngines)
         {
-            LoginText.Text = "확인 중…";
-            var (os, od) = await ClaudeAuth.CheckOtherAsync(be);
-            if (SelBackend != be) return;
-            LoginText.Text = os switch
-            {
-                ClaudeAuth.State.LoggedIn => $"로그인됨 ({od})",
-                ClaudeAuth.State.LoggedOut => $"로그인 안 됨 — 터미널에서 {be} login",
-                ClaudeAuth.State.NotInstalled => $"{be}가 설치되어 있지 않아요",
-                _ => od,
-            };
-            return;
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var btn = new Button { Content = "로그인", Margin = new Thickness(6, 0, 0, 0), Tag = be };
+            btn.Click += Login_Click;
+            DockPanel.SetDock(btn, Dock.Right);
+            var label = new TextBlock { Text = name, Width = 120, VerticalAlignment = VerticalAlignment.Center };
+            var status = new TextBlock { Text = "—", VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Foreground = (System.Windows.Media.Brush)FindResource("Dim") };
+            row.Children.Add(btn); row.Children.Add(label); row.Children.Add(status);
+            LoginRows.Children.Add(row);
+            _loginRows[be] = (status, btn);
         }
-        LoginText.Text = "확인 중…";
-        var (st, detail) = await ClaudeAuth.CheckAsync();
-        LoginText.Text = st switch
+    }
+
+    /// <summary>All engines checked in parallel (hidden processes).</summary>
+    Task RefreshLogin() => Task.WhenAll(LoginEngines.Select(x => RefreshLoginRow(x.be)));
+
+    async Task RefreshLoginRow(string be)
+    {
+        var (status, btn) = _loginRows[be];
+        status.Text = "확인 중…";
+        var (st, _) = be == "cli" ? await ClaudeAuth.CheckAsync() : await ClaudeAuth.CheckOtherAsync(be);
+        if ((Environment.GetEnvironmentVariable("EP_TEST_MISSING") ?? "").Split(',').Contains(be)) st = ClaudeAuth.State.NotInstalled;   // test hook
+        btn.Content = st == ClaudeAuth.State.NotInstalled ? "설치" : "로그인";
+        status.Text = st switch
         {
-            ClaudeAuth.State.LoggedIn => $"로그인됨 ({detail})",
+            ClaudeAuth.State.LoggedIn => "로그인됨",
             ClaudeAuth.State.LoggedOut => "로그인 안 됨",
-            ClaudeAuth.State.NotInstalled => "Claude Code가 설치되어 있지 않아요",
-            _ => "확인 실패: " + detail,
+            ClaudeAuth.State.NotInstalled => "설치 안 됨",
+            _ => be == "agy" ? "설치됨" : "확인 실패",   // Antigravity has no free status command
         };
     }
 
@@ -104,13 +116,68 @@ public partial class SettingsWindow : Window
         (Owner as MainWindow)?.ShowUpdate(rel);
     }
 
-    async void CheckLogin_Click(object s, RoutedEventArgs e) => await RefreshLogin();
-
-    async void Login_Click(object s, RoutedEventArgs e)
+    async void CheckLogin_Click(object s, RoutedEventArgs e)
     {
-        var w = new LoginWindow { Owner = this };
-        w.ShowDialog();
-        await RefreshLogin();
+        BCheckLogin.IsEnabled = false;
+        EngineSetup.RefreshPath();
+        await Task.WhenAll(RefreshLogin(), Engines.RefreshAllAsync(force: true));   // a fresh login makes the engine usable at once
+        (Owner as MainWindow)?.EnginesChanged();
+        BCheckLogin.IsEnabled = true;
+    }
+
+    void ApiKey_Click(object s, RoutedEventArgs e)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://platform.claude.com/settings/keys") { UseShellExecute = true }); } catch { }
+    }
+
+    /// <summary>[로그인] opens the engine's own login in a console; [설치] (not installed) asks, then installs and logs in there.
+    /// Closing that console re-checks the engine and refreshes the main model list.</summary>
+    void Login_Click(object s, RoutedEventArgs e)
+    {
+        if (s is not Button { Tag: string be } btn) return;
+        var (status, _) = _loginRows[be];
+        bool install = (string)btn.Content == "설치";
+        var name = LoginEngines.First(x => x.be == be).name;
+        if (install)
+        {
+            var msg = $"{name}이(가) 설치되어 있지 않아요. 설치할까요?";
+            if (EngineSetup.NeedsNode(be) && EngineSetup.FindNpm() == null) msg += "\nNode.js도 함께 설치해요.";
+            if (!Ask(this, msg, "설치")) return;
+        }
+        var main = Owner as MainWindow;
+        try
+        {
+            EngineSetup.Run(be, install, () => main?.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                EngineSetup.RefreshPath();
+                await Engines.RefreshAsync(be, force: true);
+                main.EnginesChanged();
+                if (IsLoaded) await RefreshLoginRow(be);
+            })));
+            status.Text = install ? "설치 중" : "로그인 중";
+        }
+        catch (Exception ex) { status.Text = ex.Message; }
+    }
+
+    /// <summary>Small yes/no prompt in the app's dark style.</summary>
+    public static bool Ask(Window owner, string text, string ok)
+    {
+        var w = new Window
+        {
+            Owner = owner, Title = owner.Title, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+            Background = (System.Windows.Media.Brush)owner.FindResource("Bg"), FontFamily = new System.Windows.Media.FontFamily("Malgun Gothic"),
+        };
+        var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 18) };
+        panel.Children.Add(new TextBlock { Text = text, Foreground = (System.Windows.Media.Brush)owner.FindResource("Text"), FontSize = 14, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 });
+        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+        var bOk = new Button { Content = ok, IsDefault = true, Padding = new Thickness(18, 7, 18, 7), Margin = new Thickness(0, 0, 6, 0) };
+        bOk.Click += (_, _) => w.DialogResult = true;
+        row.Children.Add(bOk);
+        row.Children.Add(new Button { Content = "취소", IsCancel = true, Padding = new Thickness(18, 7, 18, 7) });
+        panel.Children.Add(row);
+        w.Content = panel;
+        return w.ShowDialog() == true;
     }
 
     async Task RefreshYouTube()

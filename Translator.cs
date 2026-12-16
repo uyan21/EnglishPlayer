@@ -31,7 +31,25 @@ public abstract class CliBackend(ModelOption model) : ILlmBackend
     protected abstract LlmReply Parse(Proc.Result r, string? outFile);
     protected virtual IDictionary<string, string?>? Env => null;
 
+    /// <summary>Model ids the CLI rejected ("unknown model"): later calls leave the model to the CLI's default.</summary>
+    static readonly HashSet<string> Rejected = new();
+    protected virtual bool CanDropModel => false;
+    protected bool NoModel => Model.CliName.Length == 0 || Rejected.Contains(GetType().Name + ":" + Model.CliName);
+
+    public static bool LooksLikeUnknownModel(string msg) =>
+        System.Text.RegularExpressions.Regex.IsMatch(msg, @"unknown model|model not found|invalid model|not a valid model|couldn.t set model|model .{0,40}(does not exist|not available|not supported)|unsupported model", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     public async Task<LlmReply> CompleteAsync(string system, string user, CancellationToken ct)
+    {
+        try { return await RunOnceAsync(system, user, ct); }
+        catch (Exception ex) when (CanDropModel && !NoModel && LooksLikeUnknownModel(ex.Message))
+        {
+            lock (Rejected) Rejected.Add(GetType().Name + ":" + Model.CliName);   // stale model id: retry with the CLI's default
+            return await RunOnceAsync(system, user, ct);
+        }
+    }
+
+    async Task<LlmReply> RunOnceAsync(string system, string user, CancellationToken ct)
     {
         var exe0 = Find() ?? throw new Exception(NotFoundMessage);
         var (args, stdin, outFile) = Build(system, user);
@@ -106,6 +124,7 @@ public sealed class AgyBackend(ModelOption model) : CliBackend(model)
         return File.Exists(local) ? local : Util.FindOnPath("agy.exe");
     }
 
+    protected override bool CanDropModel => true;
     protected override string? Find() => FindAgy();
     protected override string NotFoundMessage => "Antigravity(agy)를 찾지 못했어요";
 
@@ -113,11 +132,11 @@ public sealed class AgyBackend(ModelOption model) : CliBackend(model)
     {
         var prompt = system + "\n\n" + user;
         if (prompt.Length > 28000) throw new MaxTokensException();   // command-line limit: the translator splits the range
-        return (new List<string>
-        {
-            "--model", Model.CliName, "--output-format", "json", "--disable-slash-commands",
+        return (
+        [
+            .. (NoModel ? Array.Empty<string>() : ["--model", Model.CliName]), "--output-format", "json", "--disable-slash-commands",
             "-p=" + prompt,
-        }, null, null);
+        ], null, null);
     }
 
     protected override LlmReply Parse(Proc.Result r, string? outFile)
@@ -146,6 +165,7 @@ public sealed class CodexBackend(ModelOption model) : CliBackend(model)
         return Util.FindOnPath("codex.exe") ?? Util.FindOnPath("codex.cmd");
     }
 
+    protected override bool CanDropModel => true;
     protected override string? Find() => FindCodex();
     protected override string NotFoundMessage => "Codex(codex)를 찾지 못했어요";
     protected override IDictionary<string, string?>? Env { get; } = new Dictionary<string, string?> { ["OPENAI_API_KEY"] = null, ["CODEX_API_KEY"] = null };
@@ -153,11 +173,11 @@ public sealed class CodexBackend(ModelOption model) : CliBackend(model)
     protected override (List<string>, string?, string?) Build(string system, string user)
     {
         var outFile = Path.Combine(Path.GetTempPath(), "ep_codex_" + Guid.NewGuid().ToString("N") + ".txt");
-        return (new List<string>
-        {
-            "exec", "-m", Model.CliName, "--skip-git-repo-check", "-s", "read-only", "--ephemeral",
+        return (
+        [
+            "exec", .. (NoModel ? Array.Empty<string>() : ["-m", Model.CliName]), "--skip-git-repo-check", "-s", "read-only", "--ephemeral",
             "--ignore-user-config", "--output-last-message", outFile, "-",
-        }, system + "\n\n" + user, outFile);
+        ], system + "\n\n" + user, outFile);
     }
 
     protected override LlmReply Parse(Proc.Result r, string? outFile)
@@ -182,9 +202,12 @@ public sealed class GrokBackend(ModelOption model) : CliBackend(model)
     {
         var npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "grok.cmd");
         if (File.Exists(npm)) return npm;
+        var native = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok", "bin", "grok.exe");   // x.ai/cli/install.ps1
+        if (File.Exists(native)) return native;
         return Util.FindOnPath("grok.exe") ?? Util.FindOnPath("grok.cmd");
     }
 
+    protected override bool CanDropModel => true;
     protected override string? Find() => FindGrok();
     protected override string NotFoundMessage => "Grok(grok)를 찾지 못했어요";
     protected override IDictionary<string, string?>? Env { get; } = new Dictionary<string, string?> { ["XAI_API_KEY"] = null, ["GROK_API_KEY"] = null };
@@ -193,11 +216,11 @@ public sealed class GrokBackend(ModelOption model) : CliBackend(model)
     {
         var file = Path.Combine(Path.GetTempPath(), "ep_grok_" + Guid.NewGuid().ToString("N") + ".txt");
         File.WriteAllText(file, system + "\n\n" + user, new UTF8Encoding(false));
-        return (new List<string>
-        {
-            "--prompt-file", file, "--verbatim", "--output-format", "json", "-m", Model.CliName,
+        return (
+        [
+            "--prompt-file", file, "--verbatim", "--output-format", "json", .. (NoModel ? Array.Empty<string>() : ["-m", Model.CliName]),
             "--max-turns", "1", "--disable-web-search", "--no-subagents", "--no-plan", "--permission-mode", "dontAsk",
-        }, null, file);
+        ], null, file);
     }
 
     protected override LlmReply Parse(Proc.Result r, string? outFile)

@@ -1,7 +1,8 @@
 <Window x:Class="EnglishPlayer.HistoryWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="시청 기록" Width="720" Height="560" WindowStartupLocation="CenterOwner"
+        xmlns:local="clr-namespace:EnglishPlayer"
+        Title="번역 기록" Width="720" Height="560" WindowStartupLocation="CenterOwner"
         Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico" PreviewKeyDown="Window_PreviewKeyDown">
   <DockPanel Margin="16">
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
@@ -28,7 +29,8 @@
       </StackPanel>
     </Border>
     <ListBox x:Name="List" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
-             ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="List_MouseDoubleClick">
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="List_MouseDoubleClick"
+             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True">
       <ListBox.ItemContainerStyle>
         <Style TargetType="ListBoxItem">
           <Setter Property="Template">
@@ -46,24 +48,37 @@
           </Setter>
         </Style>
       </ListBox.ItemContainerStyle>
-      <ListBox.ItemTemplate>
-        <DataTemplate>
+      <ListBox.Resources>
+        <DataTemplate DataType="{x:Type local:PlaylistRow}">
           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="{Binding Arrow}" Foreground="{StaticResource Acc}" FontSize="14" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="1">
+              <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="{Binding Sub}" Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <Border Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Top" Background="#1F2D22" CornerRadius="9" Padding="9,2">
+              <TextBlock Text="{Binding Badge}" Foreground="#7BC47F" FontSize="13"/>
+            </Border>
+          </Grid>
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type local:HistoryEntry}">
+          <Grid Margin="{Binding Indent}">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
               <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
               <TextBlock Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0" TextTrimming="CharacterEllipsis">
-                <Run Text="{Binding KindText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding ProgressText, Mode=OneWay}" Foreground="#5AA9E6"/><Run Text="  ·  "/><Run Text="{Binding WhenText, Mode=OneWay}"/>
+                <Run Text="{Binding KindText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding ProgressText, Mode=OneWay}" Foreground="#5AA9E6"/><Run Text="{Binding WhenSep, Mode=OneWay}"/><Run Text="{Binding WhenText, Mode=OneWay}"/>
               </TextBlock>
-              <TextBlock Text="{Binding LastCueText}" Foreground="{StaticResource Ko}" Opacity="0.8" FontFamily="Arial" FontSize="13"
+              <TextBlock Text="{Binding LastCueText}" Visibility="{Binding CueVisible}" Foreground="{StaticResource Ko}" Opacity="0.8" FontFamily="Arial" FontSize="13"
                          FontStyle="Italic" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
-            <Border Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Top" Background="#1F2D22" CornerRadius="9" Padding="9,2" Visibility="{Binding TransVisible}">
-              <TextBlock Text="{Binding TransText}" Foreground="#7BC47F" FontSize="13"/>
+            <Border Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Top" Background="{Binding TransBg}" CornerRadius="9" Padding="9,2" Visibility="{Binding TransVisible}">
+              <TextBlock Text="{Binding TransText}" Foreground="{Binding TransFg}" FontSize="13"/>
             </Border>
           </Grid>
         </DataTemplate>
-      </ListBox.ItemTemplate>
+      </ListBox.Resources>
     </ListBox>
   </DockPanel>
 </Window>

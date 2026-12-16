@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json.Nodes;
 
 namespace EnglishPlayer;
@@ -67,7 +68,7 @@ public static class Engines
         EngineUsage? u = null;
         try
         {
-            u = be switch { "cli" => await ClaudeUsageAsync(), "agy" => (await FetchAgyAsync()).u, "codex" => await FetchCodexAsync(), _ => null };
+            u = be switch { "cli" => await ClaudeUsageAsync(), "agy" => (await FetchAgyAsync()).u, "codex" => await FetchCodexAsync(), "grok" => await FetchGrokAsync(), _ => null };
         }
         catch { }
         finally { UsageRuns.Remove(be); }
@@ -124,6 +125,62 @@ public static class Engines
         return parts.Count == 0 ? (null, false) : (new EngineUsage("Antigravity " + string.Join(" · ", parts) + " 남음", min, string.Join("\n", tips)), false);
     }
 
+    /// <summary>`grok usage --json` (free; needs Grok's background service). The JSON shape isn't documented, so any object with
+    /// used/limit/percent fields counts; anything unexpected → null (nothing shown).</summary>
+    static async Task<EngineUsage?> FetchGrokAsync()
+    {
+        var grok = GrokBackend.FindGrok();
+        if (grok == null) return null;
+        var (exe, args) = ClaudeAuth.Cmd(grok, ["usage", "--json"]);
+        var r = await Proc.RunAsync(exe, args, workDir: Util.Dir(Util.LocalData, "work"), timeout: TimeSpan.FromSeconds(15),
+            env: new Dictionary<string, string?> { ["XAI_API_KEY"] = null, ["GROK_API_KEY"] = null });
+        JsonNode? j = null;
+        if (r.Code == 0) try { j = JsonNode.Parse(r.Out); } catch { }
+        if (Environment.GetEnvironmentVariable("EP_DEBUG") == "1")
+            try { File.AppendAllText(Path.Combine(Util.LocalData, "translate.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} grok usage: exit {r.Code}, json={(j != null)}\n"); } catch { }
+        if (j == null) return null;
+        var parts = new List<string>(); var tips = new List<string>(); int min = 100;
+        void Visit(JsonNode? n, string name)
+        {
+            if (n is JsonArray a) { foreach (var x in a) Visit(x, name); return; }
+            if (n is not JsonObject o) return;
+            double? Num(params string[] keys)
+            {
+                foreach (var (k, v) in o)
+                    if (keys.Any(x => string.Equals(k.Replace("_", ""), x, StringComparison.OrdinalIgnoreCase)) && v is JsonValue jv && jv.TryGetValue<double>(out var d)) return d;
+                return null;
+            }
+            int? left = null;
+            if (Num("remainingfraction") is { } rf) left = (int)Math.Round(rf * 100);
+            else if (Num("remainingpercent", "percentremaining", "percentleft") is { } rp) left = (int)Math.Round(rp);
+            else if (Num("usedpercent", "percentused", "usagepercent", "utilization", "percent") is { } up) left = 100 - (int)Math.Round(up <= 1 && up > 0 && Num("percent") == null ? up * 100 : up);
+            else if (Num("limit", "max", "quota", "total") is { } lim && lim > 0)
+            {
+                if (Num("used", "usage", "consumed") is { } used) left = (int)Math.Round((lim - used) / lim * 100);
+                else if (Num("remaining", "left") is { } rem) left = (int)Math.Round(rem / lim * 100);
+            }
+            if (left is { } l)
+            {
+                l = Math.Clamp(l, 0, 100); min = Math.Min(min, l);
+                var label = (o["window"] ?? o["period"] ?? o["name"])?.ToString() ?? name;
+                label = label switch { "weekly" or "week" => "주간", "daily" or "day" => "일간", "monthly" or "month" => "월간", _ => label.Length <= 12 ? label : "" };
+                parts.Add($"{label} {l}%".Trim());
+                foreach (var (k, v) in o)
+                {
+                    if (!k.Contains("reset", StringComparison.OrdinalIgnoreCase) || v is not JsonValue rv) continue;
+                    DateTimeOffset? at = null;
+                    if (rv.TryGetValue<double>(out var secs)) at = secs > 1e12 ? DateTimeOffset.FromUnixTimeMilliseconds((long)secs) : DateTimeOffset.FromUnixTimeSeconds((long)secs);
+                    else if (DateTimeOffset.TryParse(rv.ToString(), out var d)) at = d;
+                    if (at != null) { tips.Add($"{label} 초기화 {at.Value.ToLocalTime():M/d HH:mm}".Trim()); break; }
+                }
+                return;
+            }
+            foreach (var (k, v) in o) Visit(v, k);
+        }
+        Visit(j, "");
+        return parts.Count == 0 ? null : new EngineUsage("Grok " + string.Join(" · ", parts.Distinct()) + " 남음", min, tips.Count > 0 ? string.Join("\n", tips) : null);
+    }
+
     /// <summary>Codex quota through its own app-server protocol (`account/rateLimits/read`): no tokens, no credential files read.</summary>
     static async Task<EngineUsage?> FetchCodexAsync()
     {
@@ -167,5 +224,96 @@ public static class Engines
         catch { }
         finally { try { if (!p.HasExited) p.Kill(true); } catch { } }
         return null;
+    }
+}
+
+/// <summary>Installs / logs in a CLI engine in a visible PowerShell window (official install commands only).
+/// The process is our child, so the app re-checks when the window closes.</summary>
+public static class EngineSetup
+{
+    static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    static string Roaming => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+    static string Local => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+    public static bool NeedsNode(string be) => be is "codex" or "grok";
+    public static string? FindNpm() => Util.FindOnPath("npm.cmd")
+        ?? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "npm.cmd") }.FirstOrDefault(File.Exists);
+
+    /// <summary>Install command (vendor docs), then the login with the full installed path (the new PATH isn't visible yet).</summary>
+    public static string Script(string be, bool install)
+    {
+        var lines = new List<string> { "$ErrorActionPreference = 'Continue'", "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12" };
+        if (install)
+        {
+            switch (be)
+            {
+                case "cli":   // code.claude.com/docs/en/setup
+                    lines.Add("irm https://claude.ai/install.ps1 | iex");
+                    break;
+                case "agy":   // antigravity.google/docs/cli/install
+                    lines.Add("Set-Location $env:TEMP; irm https://antigravity.google/cli/install.ps1 -OutFile agy-install.ps1; powershell -ExecutionPolicy Bypass -File .\\agy-install.ps1; del agy-install.ps1");
+                    break;
+                default:      // npm: @openai/codex (github.com/openai/codex), @xai-official/grok (published by xAI)
+                    var pkg = be == "codex" ? "@openai/codex" : "@xai-official/grok";
+                    lines.Add("$npm = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source");
+                    lines.Add("if (-not $npm) { $npm = Join-Path $env:ProgramFiles 'nodejs\\npm.cmd' }");
+                    lines.Add("if (-not (Test-Path $npm)) {");
+                    lines.Add("  if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Write-Host 'Node.js를 먼저 설치해 주세요: https://nodejs.org'; Read-Host 'Enter'; exit 1 }");
+                    lines.Add("  winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements");
+                    lines.Add("  $npm = Join-Path $env:ProgramFiles 'nodejs\\npm.cmd'");
+                    lines.Add("  $env:PATH = (Join-Path $env:ProgramFiles 'nodejs') + ';' + $env:PATH");
+                    lines.Add("}");
+                    lines.Add($"& $npm install -g {pkg}");
+                    break;
+            }
+        }
+        var exe = be switch
+        {
+            "cli" => Path.Combine(Home, ".local", "bin", "claude.exe"),
+            "agy" => Path.Combine(Local, "agy", "bin", "agy.exe"),
+            "codex" => Path.Combine(Roaming, "npm", "codex.cmd"),
+            _ => Path.Combine(Roaming, "npm", "grok.cmd"),
+        };
+        // an existing install (possibly elsewhere) wins for a plain login
+        if (!install && (be switch { "cli" => ClaudeCliBackend.FindClaude(), "agy" => AgyBackend.FindAgy(), "codex" => CodexBackend.FindCodex(), _ => GrokBackend.FindGrok() }) is { } found) exe = found;
+        lines.Add($"$exe = '{exe.Replace("'", "''")}'");
+        lines.Add("if (Test-Path $exe) { & $exe " + (be == "cli" ? "auth login" : "login") + " } else { Write-Host '설치를 마치지 못했어요' }");
+        lines.Add("Read-Host '끝나면 Enter'");
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>Runs the script in its own console window; onExit fires (on a pool thread) when the window closes.
+    /// EP_TEST_DRYRUN=1 writes the script to data\setup-&lt;engine&gt;.ps1 instead of running it.</summary>
+    public static void Run(string be, bool install, Action onExit)
+    {
+        var script = Script(be, install);
+        if (Environment.GetEnvironmentVariable("EP_TEST_DRYRUN") == "1")
+        {
+            File.WriteAllText(Path.Combine(Util.LocalData, $"setup-{be}.ps1"), script);
+            return;
+        }
+        var title = $"{AppSettings.LabelFor(be)} {(install ? "설치" : "로그인")}";
+        var enc = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes($"$Host.UI.RawUI.WindowTitle = '{title}'\n" + script));
+        var psi = new System.Diagnostics.ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = false, WorkingDirectory = Home };
+        foreach (var a in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc }) psi.ArgumentList.Add(a);
+        var p = System.Diagnostics.Process.Start(psi);
+        if (p == null) return;
+        p.EnableRaisingEvents = true;
+        p.Exited += (_, _) => { p.Dispose(); onExit(); };
+    }
+
+    /// <summary>The app's PATH as it is now in the registry (a fresh install added folders the running process can't see).</summary>
+    public static void RefreshPath()
+    {
+        try
+        {
+            var m = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine) ?? "";
+            var u = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User) ?? "";
+            var cur = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries);
+            var add = (m + ";" + u).Split(';', StringSplitOptions.RemoveEmptyEntries).Select(Environment.ExpandEnvironmentVariables)
+                .Where(x => !cur.Contains(x, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (add.Count > 0) Environment.SetEnvironmentVariable("PATH", string.Join(";", cur.Concat(add)));   // this process only
+        }
+        catch { }
     }
 }

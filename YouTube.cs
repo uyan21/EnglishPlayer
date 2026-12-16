@@ -68,6 +68,8 @@ public static class YouTube
     {
         try { return JsonSerializer.Deserialize<TranslationState>(File.ReadAllText(StatePath(id))); } catch { return null; }
     }
+    /// <summary>Fully translated in the cache (checked without creating the cache folder).</summary>
+    public static bool IsTranslated(string id) => File.Exists(Path.Combine(Util.LocalData, "yt", id, "cues.json")) && LoadState(id)?.Complete == true;
     public static void SaveState(string id, TranslationState st)
     {
         Util.AtomicWrite(StatePath(id), JsonSerializer.Serialize(st, Util.Json));
@@ -111,11 +113,28 @@ public static class YouTube
         return r;
     }
 
-    /// <summary>Video ids of a playlist link (flat listing, no per-video requests).</summary>
-    public static async Task<List<string>> PlaylistIdsAsync(string url)
+    static readonly Regex ListRx = new(@"[?&]list=([A-Za-z0-9_-]+)");
+    /// <summary>Playlist id of a link with list=, else null.</summary>
+    public static string? ParseList(string input) { var m = ListRx.Match(input); return m.Success ? m.Groups[1].Value : null; }
+
+    /// <summary>A playlist in order (one flat listing, no per-video requests).</summary>
+    public static async Task<Playlist> PlaylistAsync(string url, CancellationToken ct, string? cookiesFile = null)
     {
-        var r = await YtDlp(CancellationToken.None, "--yes-playlist", "--flat-playlist", "--print", "id", url);
-        return r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => Regex.IsMatch(x, "^[A-Za-z0-9_-]{11}$")).ToList();
+        var auth = cookiesFile != null ? new[] { "--cookies", cookiesFile } : Array.Empty<string>();
+        var r = await YtDlp(ct, [.. auth, "--yes-playlist", "--flat-playlist", "-J", url]);
+        JsonNode? j = null;
+        try { j = JsonNode.Parse(r.Out); } catch { }
+        if (j == null) throw Classify("재생목록을 가져오지 못했어요", r.Err);
+        var pl = new Playlist { Id = j["id"]?.ToString() ?? ParseList(url) ?? "", Title = j["title"]?.ToString() ?? "재생목록", AddedAt = DateTime.UtcNow };
+        if (j["entries"] is JsonArray es)
+            foreach (var e in es)
+            {
+                var id = e?["id"]?.ToString();
+                if (id == null || !Regex.IsMatch(id, "^[A-Za-z0-9_-]{11}$") || pl.Items.Any(x => x.Id == id)) continue;
+                double dur = 0; try { dur = e!["duration"]?.GetValue<double>() ?? 0; } catch { }
+                pl.Items.Add(new PlItem { Id = id, Title = e!["title"]?.ToString() ?? id, Duration = dur });
+            }
+        return pl;
     }
 
     /// <summary>Installed yt-dlp version (set once known), e.g. "2026.12.12".</summary>
@@ -190,7 +209,7 @@ public static class YouTube
     ///  3) else, English audio without captions → whisper; non-English audio → NotEnglishException.
     /// cookiesFile = the user's YouTube session (optional).
     /// </summary>
-    public static async Task<(VideoMeta meta, List<Fragment> frags)> GetCaptionsAsync(string id, Action<string> status, CancellationToken ct, string? cookiesFile = null)
+    public static async Task<(VideoMeta meta, List<Fragment> frags)> GetCaptionsAsync(string id, Action<string> status, CancellationToken ct, string? cookiesFile = null, bool whisper = true)
     {
         var cached = LoadFragments(id);
         var cachedMeta = LoadMeta(id);
@@ -244,7 +263,7 @@ public static class YouTube
         }
 
         // 4) English audio, no captions → whisper
-        if (!await WhisperAvailableAsync())
+        if (!whisper || !await WhisperAvailableAsync())
             throw new YtFetchException("이 영상엔 영어 자막이 없어요", "No native English captions; whisper (Python + faster-whisper) not available on this PC.");
         return Finish(id, title, dur, "whisper", await WhisperAsync(id, url, dir, status, ct));
     }
