@@ -109,6 +109,7 @@ public partial class LibraryWindow : Window
         foreach (var p in _pls.Where(p => p.IsLocal))
         {
             var all = p.Items.Select(x => Video(x.Id, x.Title, x.Duration)).ToList();
+            foreach (var v in all) inPlaylist.Add(v.Item);   // a video put in 내 목록 lives there, not again under 채널별
             var ctx = new PlayCtx(p.Id, p.Title, all.Select(v => v.Item).ToList());
             int tr = all.Count(v => v.Translated);
             var g = new GroupRow { Key = "list:" + p.Id, ListId = p.Id, Title = p.Title, Level = 1, Sub = $"영상 {all.Count}개" + (tr < all.Count ? $" · 번역 {tr}/{all.Count}" : "") + $" · 본 영상 {all.Count(v => v.Watched)}" };
