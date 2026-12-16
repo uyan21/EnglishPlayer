@@ -63,6 +63,25 @@ public sealed class VocabEntry : INotifyPropertyChanged
     bool _learned;
     public bool Learned { get => _learned; set { _learned = value; Changed(nameof(Learned)); Changed(nameof(RowOpacity)); } }
     public List<VocabCtx> Contexts { get; set; } = new();
+    DateTime? _copiedAt;
+    /// <summary>When it was hand-copied into a notebook (옮겨 적기), UTC; null = not yet.</summary>
+    public DateTime? CopiedAt { get => _copiedAt; set { _copiedAt = value; Changed(nameof(CopiedAt)); Changed(nameof(CopiedVisible)); } }
+
+    [JsonIgnore] public Visibility CopiedVisible => CopiedAt != null ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>Up to 3 short meanings for paper: dictionary senses split on ';' / ',', AI notes without the bracketed nuance.</summary>
+    [JsonIgnore] public string ShortMeaning
+    {
+        get
+        {
+            var m = Source == "AI" ? System.Text.RegularExpressions.Regex.Replace(Meaning, @"\s*\([^()]*\)\s*$", "") : Meaning;
+            var parts = m.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            if (parts.Count == 1) parts = parts[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            return string.Join(", ", parts.Take(3));
+        }
+    }
+    /// <summary>The latest line it was looked up in, word highlighted (옮겨 적기 예문).</summary>
+    [JsonIgnore] public VocabCtxRow? Example => Ctx is { En.Length: > 0 } c ? new VocabCtxRow(c, Word) : null;
+    [JsonIgnore] public bool HasExample => Ctx is { En.Length: > 0 };
 
     [JsonIgnore] public double RowOpacity => Learned ? 0.45 : 1;
     [JsonIgnore] public VocabCtx? Ctx => Contexts.LastOrDefault();
@@ -76,6 +95,40 @@ public sealed class VocabEntry : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
     void Changed(string p) => PropertyChanged?.Invoke(this, new(p));
+}
+
+/// <summary>Which words a print sheet / 옮겨 적기 shows (remembered in settings).</summary>
+public sealed class SheetOptions
+{
+    public bool ExcludeLearned { get; set; } = true;
+    /// <summary>0 오늘, 1 최근 7일, 2 전체 (by the last lookup).</summary>
+    public int Period { get; set; } = 2;
+    /// <summary>0 찾은 순 (first lookup, oldest first), 1 많이 찾은 순, 2 알파벳 순.</summary>
+    public int Sort { get; set; }
+    /// <summary>0 전체, 1 안 적은 단어만, 2 적은 단어만.</summary>
+    public int Copied { get; set; }
+    /// <summary>0 = no limit.</summary>
+    public int Max { get; set; }
+    /// <summary>0 작게, 1 보통, 2 크게.</summary>
+    public int Size { get; set; } = 1;
+    public bool Example { get; set; }
+
+    public static readonly string[] PeriodNames = ["오늘", "최근 7일", "전체"];
+
+    public IEnumerable<VocabEntry> Apply(IEnumerable<VocabEntry> all)
+    {
+        var today = DateTime.Today;
+        var l = all.Where(v => Period switch { 0 => v.Last.ToLocalTime() >= today, 1 => v.Last.ToLocalTime() >= today.AddDays(-6), _ => true });
+        if (ExcludeLearned) l = l.Where(v => !v.Learned);
+        if (Copied == 1) l = l.Where(v => v.CopiedAt == null); else if (Copied == 2) l = l.Where(v => v.CopiedAt != null);
+        l = Sort switch
+        {
+            1 => l.OrderByDescending(v => v.Count).ThenBy(v => v.First),
+            2 => l.OrderBy(v => v.Word, StringComparer.OrdinalIgnoreCase),
+            _ => l.OrderBy(v => v.First),
+        };
+        return Max > 0 ? l.Take(Max) : l;
+    }
 }
 
 /// <summary>단어장: every successful dictionary lookup, merged by word (vocab.json).</summary>
@@ -136,6 +189,7 @@ public static class VocabStore
             Save(l);
         }
     }
+    public static void SetCopied(string word, DateTime? at) { lock (Gate) { var l = Load(); if (l.FirstOrDefault(x => x.Word == word) is { } v) { v.CopiedAt = at; Save(l); } } }
     public static void SetLearned(string word, bool on) { lock (Gate) { var l = Load(); if (l.FirstOrDefault(x => x.Word == word) is { } v) { v.Learned = on; Save(l); } } }
 
     /// <summary>CSV for Excel / Anki: UTF-8 with BOM, one row per word with its latest context.</summary>

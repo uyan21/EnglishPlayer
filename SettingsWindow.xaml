@@ -57,6 +57,7 @@
     <TextBlock Style="{StaticResource Head}" Text="업데이트"/>
     <DockPanel>
       <Button DockPanel.Dock="Right" x:Name="BCheckUpd" Content="업데이트 확인" Click="CheckUpdate_Click" Margin="6,0,0,0"/>
+      <Button DockPanel.Dock="Right" Content="패치 노트" Click="PatchNotes_Click" Margin="6,0,0,0"/>
       <CheckBox x:Name="UpdChk" Content="시작할 때 새 버전 확인" VerticalAlignment="Center"/>
     </DockPanel>
 

@@ -106,7 +106,9 @@ public partial class BackgroundWindow : Window
         var text = LinkBox.Text;
         if (string.IsNullOrWhiteSpace(text)) return;
         LinkBox.Clear();
-        _main.AddLinks(text);
+        var name = ListNameBox.Text.Trim();
+        ListNameBox.Clear();
+        _main.AddLinks(text, name.Length > 0 ? name : null);
         Dispatcher.BeginInvoke(Refresh);
     }
 

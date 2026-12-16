@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     readonly LocalBackend _local;
     readonly YouTubeBackend _yt;
     AppSettings _settings = AppSettings.Load();
+    internal AppSettings Settings => _settings;
 
     // current item
     string? _histKey;
@@ -111,6 +112,7 @@ public partial class MainWindow : Window
             new DispatcherTimer(TimeSpan.FromMinutes(5), DispatcherPriority.Background, (_, _) => _ = RefreshAllUsageAsync(force: true), Dispatcher).Start();
             _ = AutoUpdateYtDlpAsync();
             _ = CheckForUpdateAsync(force: Environment.GetEnvironmentVariable("EP_UPDATE_URL") != null);   // test feed → check now
+            Dispatcher.BeginInvoke(ShowWhatsNew, DispatcherPriority.ApplicationIdle);
         };
         Title = BaseTitle;
         ShowYtLogin(_settings.YouTubeSignedIn);
@@ -137,7 +139,42 @@ public partial class MainWindow : Window
         BUpdate.Content = auto ? "업데이트" : "다운로드 페이지";
         BUpdate.IsEnabled = true;
         UpdateBar.Visibility = Visibility.Visible;
+        _ = LoadUpdateNotesAsync(rel.Version);
     }
+
+    /// <summary>What the new version (and any skipped ones) changed, shown under the update bar before 업데이트.</summary>
+    async Task LoadUpdateNotesAsync(Version to, Version? from = null)
+    {
+        var secs = await PatchNotes.BetweenAsync(from ?? UpdateCheck.CurrentVersion, to);
+        if (_update?.Version != to || secs.Count == 0) return;
+        UpdateNotesScroll.Content = PatchNotes.Render(secs);
+        BUpdNotes.Visibility = Visibility.Visible;
+        UpdateNotes.Visibility = Visibility.Visible;
+        BUpdNotes.Content = "바뀐 점 접기";
+    }
+    void UpdateNotes_Click(object s, RoutedEventArgs e)
+    {
+        bool show = UpdateNotes.Visibility != Visibility.Visible;
+        UpdateNotes.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        BUpdNotes.Content = show ? "바뀐 점 접기" : "바뀐 점";
+    }
+
+    /// <summary>First start of a new version: "vX 바뀐 점" once (a fresh install just records the version).</summary>
+    void ShowWhatsNew()
+    {
+        var cur = UpdateCheck.CurrentVersion;
+        var seen = Version.TryParse(_settings.LastSeenVersion, out var sv) ? sv : null;
+        if (seen != null && seen >= cur) return;
+        bool fresh = _settings.IsNew;
+        _settings.LastSeenVersion = cur.ToString(3);
+        try { _settings.Save(); } catch { }
+        if (fresh || (!UpdateCheck.IsInstalled && !UpdateCheck.IsPortableZip)) return;
+        var secs = seen == null ? PatchNotes.Bundled.Where(x => x.Version == cur).ToList()   // from a version that didn't record this yet
+                                : PatchNotes.Between(PatchNotes.Bundled, seen, cur);
+        if (secs.Count == 0) return;
+        new PatchNotesWindow($"v{cur.ToString(3)} 바뀐 점", secs) { Owner = this }.Show();
+    }
+    public void ShowPatchNotes(Window owner) => new PatchNotesWindow("패치 노트", PatchNotes.Bundled) { Owner = owner }.ShowDialog();
 
     async void Update_Click(object s, RoutedEventArgs e)
     {
@@ -820,7 +857,8 @@ public partial class MainWindow : Window
 
     /// <summary>Links pasted into the background window: one per line (or space separated). Any link with list=
     /// (also watch?v=…&amp;list=…) means the whole playlist, queued like [전부 번역]; a plain video link adds that video.</summary>
-    public async void AddLinks(string text)
+    /// <summary>listName: the video links also become a 내 목록 in the order given; already translated ones are only listed (no fetch, no translation).</summary>
+    public async void AddLinks(string text, string? listName = null)
     {
         var ids = new List<string>();
         var lists = new List<string>();
@@ -829,7 +867,18 @@ public partial class MainWindow : Window
             if (YouTube.ParseList(tok) is { } list) { if (!lists.Contains(list)) lists.Add(list); }
             else if (YouTube.ParseId(tok) is { } id) ids.Add(id);
         }
-        foreach (var id in ids.Distinct()) _ = AddBackgroundAsync(id);
+        if (listName != null && ids.Count > 0)
+        {
+            var order = ids.Distinct().ToList();
+            var pl = new Playlist { Id = "my:" + Guid.NewGuid().ToString("N")[..10], Kind = "local", Title = listName, AddedAt = DateTime.UtcNow,
+                Items = order.Select(id => { var m = YouTube.LoadMeta(id); var h = HistoryStore.Find("yt:" + id); return new PlItem { Id = id, Title = m?.Title ?? h?.Title ?? "", Duration = m?.Duration ?? h?.Duration ?? 0 }; }).ToList() };
+            PlaylistStore.Save(pl);
+            var todo = order.Where(id => !YouTube.IsTranslated(id)).ToList();
+            foreach (var id in todo) _ = AddBackgroundAsync(id);
+            _bgWin?.Note($"내 목록 '{listName}' 만듦: 영상 {order.Count}개" + (todo.Count > 0 ? $", 번역할 영상 {todo.Count}개 추가" : ", 모두 번역돼 있어요") + " (라이브러리에서 보기)");
+            Log($"list '{listName}': {order.Count} videos, {todo.Count} to translate");
+        }
+        else foreach (var id in ids.Distinct()) _ = AddBackgroundAsync(id);
         foreach (var list in lists)
         {
             _bgWin?.Note("재생목록 불러오는 중");
@@ -1520,26 +1569,51 @@ public partial class MainWindow : Window
         SetStatus(RepeatLabels[_settings.RepeatMode] + (_settings.RepeatMode is 1 or 3 && _plCtx == null ? " (재생목록 영상에서)" : ""));
     }
 
-    Playlist? CurrentPlaylist() => _plCtx == null ? null : PlaylistStore.Load().FirstOrDefault(p => p.Id == _plCtx);
+    PlayCtx? _ctxOverride;   // a library section (course, list, channel, files): its order, kept in memory
+
+    /// <summary>The ordered set the video on screen is played from: a library section, else a stored playlist.</summary>
+    PlayCtx? CurrentCtx()
+    {
+        if (_plCtx == null) return null;
+        if (_ctxOverride?.Id == _plCtx) return _ctxOverride;
+        var pl = PlaylistStore.Load().FirstOrDefault(p => p.Id == _plCtx);
+        return pl == null ? null : new PlayCtx(pl.Id, pl.IsLocal ? pl.Title : "재생목록", pl.Items.Select(x => x.Id).ToList());
+    }
+    /// <summary>YouTube id, or the full path of a local file.</summary>
+    string? CurrentItem => _ytId ?? (_hist?.Kind == "file" ? _hist.Source : null);
 
     void UpdatePlPos()
     {
-        var pl = CurrentPlaylist();
-        int i = pl?.Items.FindIndex(x => x.Id == _ytId) ?? -1;
-        PlPosText.Text = pl != null && i >= 0 ? $"재생목록 {i + 1}/{pl.Items.Count}" : "";
+        var c = CurrentCtx();
+        int i = c != null && CurrentItem is { } cur ? c.IndexOf(cur) : -1;
+        PlPosText.Text = c != null && i >= 0 ? $"{c.Label} {i + 1}/{c.Items.Count}" : "";
         PlPosText.Visibility = PlPosText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>The next (dir 1) or previous (-1) video of the playlist on screen; false when there is none.</summary>
+    /// <summary>Opens a library item (YouTube id or file path) as part of its section, so 연속 재생 and Shift+←/→ follow that order.</summary>
+    public void OpenInContext(string item, PlayCtx ctx)
+    {
+        _ctxOverride = ctx;
+        if (PlayCtx.IsPath(item))
+        {
+            if (!File.Exists(item)) { MessageBox.Show(this, "파일을 찾을 수 없어요:\n" + item, "라이브러리", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+            LoadVideo(item); _plCtx = ctx.Id; UpdatePlPos();
+        }
+        else _ = OpenYouTubeAsync(item, ctx.Id);
+    }
+
+    /// <summary>The next (dir 1) or previous (-1) video of the list on screen; false when there is none.</summary>
     bool NextVideo(int dir, bool wrap)
     {
-        if (CurrentPlaylist() is not { } pl || _ytId == null) return false;
-        int i = pl.Items.FindIndex(x => x.Id == _ytId);
+        if (CurrentCtx() is not { } c || CurrentItem is not { } cur) return false;
+        int i = c.IndexOf(cur);
         if (i < 0) return false;
         int n = i + dir;
-        if (n < 0 || n >= pl.Items.Count) { if (!wrap) return false; n = (n + pl.Items.Count) % pl.Items.Count; }
-        Log($"playlist {(dir > 0 ? "next" : "previous")}: {n + 1}/{pl.Items.Count}");
-        _ = OpenYouTubeAsync(pl.Items[n].Id, pl.Id);
+        if (n < 0 || n >= c.Items.Count) { if (!wrap) return false; n = (n + c.Items.Count) % c.Items.Count; }
+        Log($"{c.Label} {(dir > 0 ? "next" : "previous")}: {n + 1}/{c.Items.Count}");
+        var next = c.Items[n];
+        if (PlayCtx.IsPath(next)) { if (!File.Exists(next)) return false; LoadVideo(next); _plCtx = c.Id; UpdatePlPos(); }
+        else _ = OpenYouTubeAsync(next, c.Id);
         return true;
     }
 
@@ -1551,7 +1625,7 @@ public partial class MainWindow : Window
         switch (_settings.RepeatMode)
         {
             case 2: _target = -1; _media.Seek(0); RespectGapAt(0); Play(); return;
-            case 1 or 3 when _media == _yt: NextVideo(1, wrap: _settings.RepeatMode == 3); return;
+            case 1 or 3: NextVideo(1, wrap: _settings.RepeatMode == 3); return;
         }
     }
 
@@ -1917,6 +1991,13 @@ public partial class MainWindow : Window
         En = c.En, Ko = c.Pending ? "" : c.Ko, T = c.S,
         VideoId = _ytId, Source = _hist?.Source, Title = _hist?.Title ?? "", Kind = _hist?.Kind ?? (_ytId != null ? "youtube" : "local"),
     };
+    void Library_Click(object s, RoutedEventArgs e) => ShowLibrary();
+    public void ShowLibrary()
+    {
+        var w = new LibraryWindow(this) { Owner = this };
+        if (w.ShowDialog() == true && w.SelectedItem != null && w.SelectedCtx != null) OpenInContext(w.SelectedItem, w.SelectedCtx);
+    }
+
     void Vocab_Click(object s, RoutedEventArgs e) => ShowVocab();
     public VocabWindow ShowVocab() { var w = new VocabWindow(this) { Owner = this }; w.Show(); return w; }
 
@@ -2061,7 +2142,7 @@ public partial class MainWindow : Window
             Key.K => () => Ko_Click(this, new()), Key.O => () => Open_Click(this, new()),
             Key.H => () => History_Click(this, new()), Key.B => ShowBackgroundWindow,
             Key.Up => () => StepVolume(5), Key.Down => () => StepVolume(-5), Key.M => ToggleMute,
-            Key.G => ToggleSkipSilence, Key.A => () => Repeat_Click(this, new()), Key.V => () => ShowVocab(),
+            Key.G => ToggleSkipSilence, Key.A => () => Repeat_Click(this, new()), Key.V => () => ShowVocab(), Key.Y => ShowLibrary,
             _ => null,
         };
         a?.Invoke();
@@ -2157,6 +2238,7 @@ public partial class MainWindow : Window
     {
         SaveHistory(force: true);
         if (_loop && _target >= 0 || _settings.RepeatMode == 2) { VideoEnded(); return; }
+        if (_settings.RepeatMode is 1 or 3 && NextVideo(1, wrap: _settings.RepeatMode == 3)) return;   // a file in a library list
         _local.Pause(); _local.Seek(0); _target = -1;
     }
     void Player_MediaFailed(object s, ExceptionRoutedEventArgs e)

@@ -131,6 +131,9 @@ public sealed class PlItem
 public sealed class Playlist
 {
     public string Id { get; set; } = "";
+    /// <summary>"" = a YouTube playlist, "local" = 내 목록 (made in the library; shown there, not in 번역 기록).</summary>
+    public string Kind { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsLocal => Kind == "local";
     public string Title { get; set; } = "";
     public DateTime AddedAt { get; set; }
     public List<PlItem> Items { get; set; } = new();
@@ -163,12 +166,23 @@ public static class PlaylistStore
         }
     }
     public static void Remove(string id) { lock (Gate) { var l = Load(); if (l.RemoveAll(x => x.Id == id) > 0) Write(l); } }
+    /// <summary>Replaces a list in place (keeps its position).</summary>
+    public static void Update(Playlist p)
+    {
+        lock (Gate)
+        {
+            var l = Load();
+            int i = l.FindIndex(x => x.Id == p.Id);
+            if (i >= 0) l[i] = p; else l.Insert(0, p);
+            Write(l);
+        }
+    }
     public static void MarkNoCaps(string vid)
     {
         lock (Gate)
         {
             var l = Load(); bool any = false;
-            foreach (var it in l.SelectMany(p => p.Items).Where(x => x.Id == vid && !x.NoCaps)) { it.NoCaps = true; any = true; }
+            foreach (var it in l.Where(p => !p.IsLocal).SelectMany(p => p.Items).Where(x => x.Id == vid && !x.NoCaps)) { it.NoCaps = true; any = true; }
             if (any) Write(l);
         }
     }
@@ -178,7 +192,7 @@ public static class PlaylistStore
         lock (Gate)
         {
             var l = Load();
-            var res = l.SelectMany(p => p.Items.Where(x => x.NoCaps).Select(x => (p.Id, x))).ToList();
+            var res = l.Where(p => !p.IsLocal).SelectMany(p => p.Items.Where(x => x.NoCaps).Select(x => (p.Id, x))).ToList();
             foreach (var (_, it) in res) it.NoCaps = false;
             if (res.Count > 0) Write(l);
             return res.GroupBy(x => x.x.Id).Select(g => g.First()).ToList();
@@ -187,7 +201,7 @@ public static class PlaylistStore
     /// <summary>The playlist (most recent first) that holds this video, with its position.</summary>
     public static (string id, int index)? FindFor(string vid)
     {
-        foreach (var p in Load()) { int i = p.Items.FindIndex(x => x.Id == vid); if (i >= 0) return (p.Id, i); }
+        foreach (var p in Load().Where(p => !p.IsLocal)) { int i = p.Items.FindIndex(x => x.Id == vid); if (i >= 0) return (p.Id, i); }
         return null;
     }
 }

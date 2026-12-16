@@ -122,6 +122,13 @@ public sealed class AppSettings
     /// <summary>Dictionary panel left open, with its word (reopened at start without saving to the 단어장).</summary>
     public bool DictOpen { get; set; }
     public string DictWord { get; set; } = "";
+    /// <summary>단어장 print sheet and 옮겨 적기 options, remembered.</summary>
+    public SheetOptions PrintSheet { get; set; } = new();
+    /// <summary>The newest version whose "바뀐 점" was shown (first start after an update).</summary>
+    public string LastSeenVersion { get; set; } = "";
+    /// <summary>No settings file yet: a fresh install.</summary>
+    [JsonIgnore] public bool IsNew { get; private set; }
+    public SheetOptions CopySheet { get; set; } = new() { Copied = 1, Size = 2 };
 
     [JsonIgnore] public ModelOption ModelOption => ModelsFor(Backend).FirstOrDefault(m => m.Key == CurrentModelKey) ?? (Backend is "agy" or "codex" or "grok" ? ModelsFor(Backend)[0] : Models[2]);
     public static string LabelFor(string backend) => backend switch { "api" => "API", "agy" => "Antigravity", "codex" => "Codex", "grok" => "Grok", _ => "Claude Code" };
@@ -132,6 +139,7 @@ public sealed class AppSettings
 
     public static AppSettings Load()
     {
+        if (!File.Exists(FilePath)) return new() { IsNew = true };
         try { return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new(); }
         catch { return new(); }
     }

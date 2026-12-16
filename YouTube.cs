@@ -6,7 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace EnglishPlayer;
 
-public sealed record VideoMeta(string Id, string Title, double Duration, string CaptionSource);
+/// <summary>Channel: uploader name (kept since 1.3.0 for the library; "" for older caches).</summary>
+public sealed record VideoMeta(string Id, string Title, double Duration, string CaptionSource, string Channel = "");
 
 /// <summary>Per-video translation state, saved after every finished chunk.</summary>
 public sealed class TranslationState
@@ -243,10 +244,11 @@ public static class YouTube
         try { File.Delete(infoFile); } catch { }   // big (all formats); title/duration go to meta.json
         string title = j["title"]?.ToString() ?? id;
         double dur = j["duration"]?.GetValue<double>() ?? 0;
+        string ch = j["channel"]?.ToString() ?? j["uploader"]?.ToString() ?? "";
 
         // 1) manual English subtitles
         var file = Directory.EnumerateFiles(dir, "cap.*.json3").OrderBy(f => f.EndsWith(".en.json3") ? 0 : 1).FirstOrDefault();
-        if (file != null) return Finish(id, title, dur, "manual", ParseJson3(File.ReadAllText(file), false));
+        if (file != null) return Finish(id, title, dur, ch, "manual", ParseJson3(File.ReadAllText(file), false));
         if (!testAuto && HasError(r.Err) && (j["subtitles"] as JsonObject)?.Any(p => p.Key == "en" || p.Key.StartsWith("en-")) == true)
             throw Classify("자막 파일을 받지 못했어요", r.Err);
 
@@ -268,13 +270,13 @@ public static class YouTube
                 "--sub-format", "json3", "-o", Path.Combine(dir, "cap.%(ext)s"), url]);
             file = Directory.EnumerateFiles(dir, "cap.*.json3").FirstOrDefault();
             if (file == null) throw Classify("자막 파일을 받지 못했어요", r.Err);
-            return Finish(id, title, dur, "auto", ParseJson3(File.ReadAllText(file), true));
+            return Finish(id, title, dur, ch, "auto", ParseJson3(File.ReadAllText(file), true));
         }
 
         // 4) English audio, no captions → whisper
         if (!whisper || !await WhisperAvailableAsync())
             throw new YtFetchException("이 영상엔 영어 자막이 없어요", "No native English captions; whisper (Python + faster-whisper) not available on this PC.");
-        return Finish(id, title, dur, "whisper", await WhisperAsync(id, url, dir, status, ct));
+        return Finish(id, title, dur, ch, "whisper", await WhisperAsync(id, url, dir, status, ct));
     }
 
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
@@ -347,10 +349,11 @@ public static class YouTube
     {
         string title = j["title"]?.ToString() ?? id;
         double dur = 0; try { dur = j["duration"]?.GetValue<double>() ?? 0; } catch { }
+        string ch = j["channel"]?.ToString() ?? j["uploader"]?.ToString() ?? "";
         static string? Json3(JsonNode? fmts) => (fmts as JsonArray)?.FirstOrDefault(f => f?["ext"]?.ToString() == "json3")?["url"]?.ToString();
         var subs = j["subtitles"] as JsonObject;
         var manual = subs?.Where(p => p.Key == "en" || p.Key.StartsWith("en-")).OrderBy(p => p.Key == "en" ? 0 : 1).Select(p => Json3(p.Value)).FirstOrDefault(u => u != null);
-        if (manual != null) return Finish(id, title, dur, "manual", ParseJson3(await GetSubAsync(manual, ct), false));
+        if (manual != null) return Finish(id, title, dur, ch, "manual", ParseJson3(await GetSubAsync(manual, ct), false));
         var autos = j["automatic_captions"] as JsonObject;
         string? audio = j["language"]?.ToString();
         audio ??= autos?.Select(p => p.Key).FirstOrDefault(k => k.EndsWith("-orig"))?[..^5];
@@ -361,7 +364,7 @@ public static class YouTube
             .FirstOrDefault(u => u != null);
         // a light (no-JS) read can come back without caption tracks when YouTube is busy: not proof, the caller checks again
         if (native == null || SimulateNoCaps()) throw new YtFetchException("이 영상엔 영어 자막이 없어요", BatchNoCaps);
-        return Finish(id, title, dur, "auto", ParseJson3(await GetSubAsync(native, ct), true));
+        return Finish(id, title, dur, ch, "auto", ParseJson3(await GetSubAsync(native, ct), true));
     }
 
     /// <summary>Detail of a batch result without caption tracks (unconfirmed).</summary>
@@ -383,10 +386,10 @@ public static class YouTube
         _ => code,
     };
 
-    static (VideoMeta, List<Fragment>) Finish(string id, string title, double dur, string source, List<Fragment> frags)
+    static (VideoMeta, List<Fragment>) Finish(string id, string title, double dur, string channel, string source, List<Fragment> frags)
     {
         if (frags.Count == 0) throw new YtFetchException("영어 대사를 찾지 못했어요", "caption track was empty");
-        var meta = new VideoMeta(id, title, dur, source);
+        var meta = new VideoMeta(id, title, dur, source, channel);
         Util.AtomicWrite(FragPath(id), JsonSerializer.Serialize(frags, Util.Json));   // cache immediately
         Util.AtomicWrite(MetaPath(id), JsonSerializer.Serialize(meta, Util.Json));
         return (meta, frags);

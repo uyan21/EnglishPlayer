@@ -11,6 +11,13 @@
                VerticalScrollBarVisibility="Auto" Background="{StaticResource Panel}" Foreground="{StaticResource Text}"
                BorderBrush="{StaticResource Line}" CaretBrush="{StaticResource Text}" PreviewKeyDown="LinkBox_PreviewKeyDown"/>
     </DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="0,-2,0,10">
+      <TextBlock Text="목록 이름" Foreground="{StaticResource Dim}" FontSize="13" VerticalAlignment="Center" Margin="2,0,8,0"/>
+      <TextBox x:Name="ListNameBox" Width="240" FontSize="13" Padding="8,4" HorizontalAlignment="Left" Background="{StaticResource Panel}" Foreground="{StaticResource Text}"
+               BorderBrush="{StaticResource Line}" CaretBrush="{StaticResource Text}" PreviewKeyDown="LinkBox_PreviewKeyDown"
+               ToolTip="적으면 넣은 영상들이 이 이름의 내 목록이 돼요 (넣은 순서대로, 라이브러리에서 보기). 이미 번역된 영상은 다시 번역하지 않아요"/>
+      <TextBlock Text="선택. 적으면 넣은 순서대로 라이브러리의 내 목록이 돼요" Foreground="{StaticResource Dim}" FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap"/>
+    </DockPanel>
     <TextBlock DockPanel.Dock="Top" x:Name="NoteText" Foreground="{StaticResource Acc}" FontSize="13" Margin="2,-4,0,8" Visibility="Collapsed"/>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">

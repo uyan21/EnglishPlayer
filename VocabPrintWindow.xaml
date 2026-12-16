@@ -1,0 +1,50 @@
+<Window x:Class="EnglishPlayer.VocabPrintWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="단어장 인쇄" Width="980" Height="760" WindowStartupLocation="CenterOwner"
+        Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico" PreviewKeyDown="Window_PreviewKeyDown">
+  <Window.Resources>
+    <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Dim}"/><Setter Property="FontSize" Value="13"/><Setter Property="Margin" Value="0,14,0,4"/></Style>
+    <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}"><Setter Property="FontSize" Value="13"/><Setter Property="Padding" Value="8,5"/></Style>
+  </Window.Resources>
+  <DockPanel Margin="16">
+    <DockPanel DockPanel.Dock="Left" Width="210" Margin="0,0,16,0">
+      <StackPanel DockPanel.Dock="Bottom">
+        <TextBlock x:Name="InfoText" Foreground="{StaticResource Text}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+        <Button x:Name="PrintBtn" Content="인쇄" Click="Print_Click" Padding="16,8" Margin="0,0,0,6" IsDefault="True"/>
+        <Button Content="닫기" Click="Close_Click" Padding="16,8"/>
+      </StackPanel>
+      <StackPanel>
+        <CheckBox x:Name="LearnedChk" Content="외운 단어 제외" Foreground="{StaticResource Text}" FontSize="14" Click="Opt_Changed"/>
+        <TextBlock Text="기간"/>
+        <ComboBox x:Name="PeriodBox" SelectionChanged="Opt_Changed">
+          <ComboBoxItem Content="오늘"/><ComboBoxItem Content="최근 7일"/><ComboBoxItem Content="전체"/>
+        </ComboBox>
+        <TextBlock Text="정렬"/>
+        <ComboBox x:Name="SortBox" SelectionChanged="Opt_Changed">
+          <ComboBoxItem Content="찾은 순"/><ComboBoxItem Content="많이 찾은 순"/><ComboBoxItem Content="알파벳 순"/>
+        </ComboBox>
+        <TextBlock Text="옮겨 적은 단어"/>
+        <ComboBox x:Name="CopiedBox" SelectionChanged="Opt_Changed">
+          <ComboBoxItem Content="전체"/><ComboBoxItem Content="안 적은 단어만"/><ComboBoxItem Content="적은 단어만"/>
+        </ComboBox>
+        <TextBlock Text="최대 개수"/>
+        <ComboBox x:Name="MaxBox" SelectionChanged="Opt_Changed"/>
+        <TextBlock Text="글자 크기"/>
+        <ComboBox x:Name="SizeBox" SelectionChanged="Opt_Changed">
+          <ComboBoxItem Content="작게"/><ComboBoxItem Content="보통"/><ComboBoxItem Content="크게"/>
+        </ComboBox>
+        <TextBlock Text="A4 세로, 단어 | 뜻 | 단어 | 뜻. 왼쪽 두 칸을 위에서 아래로 채운 뒤 오른쪽 두 칸. 점선을 따라 접으면 뜻이 가려져요." TextWrapping="Wrap" FontSize="12" Margin="0,18,0,0"/>
+      </StackPanel>
+    </DockPanel>
+    <DocumentViewer x:Name="Viewer">
+      <DocumentViewer.Template>
+        <ControlTemplate TargetType="DocumentViewer">
+          <Border Background="#3A3F47" BorderBrush="{StaticResource Line}" BorderThickness="1">
+            <ScrollViewer x:Name="PART_ContentHost" CanContentScroll="True" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Focusable="False"/>
+          </Border>
+        </ControlTemplate>
+      </DocumentViewer.Template>
+    </DocumentViewer>
+  </DockPanel>
+</Window>

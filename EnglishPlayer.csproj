@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>EnglishPlayer</AssemblyName>
     <RootNamespace>EnglishPlayer</RootNamespace>
-    <Version>1.2.2</Version>
+    <Version>1.3.0</Version>
     <Product>EnglishPlayer</Product>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <StartupObject>EnglishPlayer.Program</StartupObject>
@@ -17,6 +17,8 @@
   <ItemGroup>
     <Resource Include="app.ico" />
     <EmbeddedResource Include="assets\freq_en.txt.gz" LogicalName="freq_en.txt.gz" />
+    <EmbeddedResource Include="CHANGELOG.md" LogicalName="CHANGELOG.md" />
+    <EmbeddedResource Include="assets\courses.json" LogicalName="courses.json" />
   </ItemGroup>
 
   <ItemGroup>

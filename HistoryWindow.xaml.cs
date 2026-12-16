@@ -84,7 +84,7 @@ public partial class HistoryWindow : Window
     {
         var all = HistoryStore.Load();
         var byKey = all.GroupBy(e => e.Key).ToDictionary(g => g.Key, g => g.First());
-        var pls = PlaylistStore.Load();
+        var pls = PlaylistStore.Load().Where(p => !p.IsLocal).ToList();   // 내 목록 lives in the library
         var owner = new Dictionary<string, string>();   // video id → playlist id (its tag if that playlist holds it, else the most recent one)
         foreach (var p in pls) foreach (var it in p.Items) owner.TryAdd(it.Id, p.Id);
         foreach (var e in all)

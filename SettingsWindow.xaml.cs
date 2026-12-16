@@ -100,6 +100,8 @@ public partial class SettingsWindow : Window
         };
     }
 
+    void PatchNotes_Click(object s, RoutedEventArgs e) => (Owner as MainWindow)?.ShowPatchNotes(this);
+
     async void CheckUpdate_Click(object s, RoutedEventArgs e)
     {
         var baseText = $"영어 듣기 플레이어 v{UpdateCheck.CurrentVersion} · {UpdateCheck.ModeLabel}";

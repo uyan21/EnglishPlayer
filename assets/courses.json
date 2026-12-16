@@ -1,0 +1,92 @@
+[
+  {
+    "id": "mumble",
+    "title": "발음이 뭉개져 들릴 때",
+    "steps": [
+      {
+        "title": "왜 뭉개져 들리는지 알기",
+        "tip": "짧으니 하루 2~3개",
+        "videos": [
+          {
+            "id": "EvhZPWJSub4",
+            "duration": 200,
+            "channel": "Rachel's English",
+            "title": "Intro to Linking:  American English Pronunciation"
+          },
+          {
+            "id": "7tsljuK4f2E",
+            "duration": 215,
+            "channel": "Rachel's English",
+            "title": "English Pronunciation - Linking: Consonant to Vowel -- American Accent"
+          },
+          {
+            "id": "6ziKkSig0jM",
+            "duration": 451,
+            "channel": "Rachel's English",
+            "title": "Linking Consonant to Consonant -- American English Pronunciation"
+          },
+          {
+            "id": "cgbKlupt7l8",
+            "duration": 251,
+            "channel": "Rachel's English",
+            "title": "English Pronunciation - Linking: Vowel to Vowel -- American Accent"
+          },
+          {
+            "id": "Dthn7A9AmaM",
+            "duration": 274,
+            "channel": "Rachel's English",
+            "title": "How to Pronounce N'T Contractions -- American English Pronunciation"
+          },
+          {
+            "id": "2Z_ZZgs1AM0",
+            "duration": 1084,
+            "channel": "Rachel's English",
+            "title": "FAST ENGLISH: Everything You Need To Speak Fast English Like a Native Speaker"
+          }
+        ]
+      },
+      {
+        "title": "실제 대화에서 확인",
+        "tip": "길어요. 나눠서 보세요",
+        "videos": [
+          {
+            "id": "WTAd2AOfTWo",
+            "duration": 2374,
+            "channel": "Rachel's English",
+            "title": "How To Speak Fast English With The TV Show Friends! | Fast English Training Lesson"
+          },
+          {
+            "id": "2_XiKIvXVEw",
+            "duration": 2128,
+            "channel": "Rachel's English",
+            "title": "Learn English with the TV show Friends! | LEARN ENGLISH SPEAKING | English with Rachel's English"
+          }
+        ]
+      },
+      {
+        "title": "또렷한 대화로 듣는 양 늘리기",
+        "tip": "영국 발음",
+        "videos": [
+          {
+            "id": "qhlkMyJHvmA",
+            "duration": 1831,
+            "channel": "BBC Learning English",
+            "title": "BOX SET: 6 Minute English - 'Psychology' English mega-class! 30 minutes of new vocab!"
+          },
+          {
+            "id": "pcj0JDQiPXY",
+            "duration": 1807,
+            "channel": "BBC Learning English",
+            "title": "BOX SET: 6 Minute English - 'Communication 2' English mega-class! 30 minutes of new vocab!"
+          }
+        ]
+      },
+      {
+        "title": "매일 실전",
+        "tip": "매일 클립 2~3개: 한글 자막 → 영어 자막 → 한 문장 반복 → 자막 없이",
+        "myPlaylists": true,
+        "videos": []
+      }
+    ]
+  }
+]

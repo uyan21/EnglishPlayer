@@ -1,7 +1,7 @@
 <Window x:Class="EnglishPlayer.VocabWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="단어장" Width="760" Height="580" WindowStartupLocation="CenterOwner"
+        Title="단어장" Width="820" Height="600" WindowStartupLocation="CenterOwner"
         Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico" PreviewKeyDown="Window_PreviewKeyDown">
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="BoolVis"/>
@@ -47,6 +47,8 @@
     </DockPanel>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button Content="옮겨 적기" Click="Copy_Click" Padding="16,7" Margin="0,0,6,0" ToolTip="노트에 손으로 옮겨 적을 단어 보기"/>
+        <Button Content="인쇄" Click="Print_Click" Padding="16,7" Margin="0,0,6,0" ToolTip="접어서 외우는 단어 | 뜻 | 단어 | 뜻 인쇄 (PDF도 가능)"/>
         <Button Content="내보내기" Click="Export_Click" Padding="16,7" Margin="0,0,6,0"/>
         <Button x:Name="BDelete" Content="삭제 (Del)" Click="Delete_Click" IsEnabled="False" Padding="16,7" Margin="0,0,6,0"/>
         <Button Content="닫기" Click="Close_Click" Padding="16,7" Margin="0"/>
@@ -89,6 +91,9 @@
                 </Button>
                 <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Chip}" IsChecked="{Binding Learned, Mode=OneWay}" Click="Learned_Click" Margin="10,1,0,0" VerticalAlignment="Top" ToolTip="다 외운 단어 표시 (흐리게 보임)"/>
                 <TextBlock DockPanel.Dock="Right" Text="{Binding Info}" Foreground="{StaticResource Dim}" FontSize="12" Margin="10,2,0,0"/>
+                <Border DockPanel.Dock="Right" Visibility="{Binding CopiedVisible}" BorderBrush="{StaticResource Dim}" BorderThickness="1" CornerRadius="3" Padding="5,0" Margin="10,2,0,0" VerticalAlignment="Top" ToolTip="노트에 옮겨 적음">
+                  <TextBlock Text="적음" Foreground="{StaticResource Dim}" FontSize="11"/>
+                </Border>
                 <TextBlock DockPanel.Dock="Right" Text="{Binding TierText}" Foreground="{StaticResource Acc}" FontSize="12" Margin="10,2,0,0" ToolTip="일상 대화에서 쓰이는 정도 (영화·드라마 자막 등 빈도)"/>
                 <TextBlock TextWrapping="Wrap">
                   <Run Text="{Binding Word, Mode=OneWay}" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="16" FontWeight="Bold"/><Run Text="  "/><Run Text="{Binding Phonetic, Mode=OneWay}" Foreground="{StaticResource Dim}" FontSize="13"/>

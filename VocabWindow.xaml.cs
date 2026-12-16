@@ -143,6 +143,11 @@ public partial class VocabWindow : Window
         else if (e.Key == Key.Enter) { OpenSelected(); e.Handled = true; }
     }
 
+    void Copy_Click(object s, RoutedEventArgs e) => ShowCopy();
+    public CopyWindow ShowCopy() { var w = new CopyWindow(_main, _all) { Owner = this }; w.Show(); return w; }
+    void Print_Click(object s, RoutedEventArgs e) => ShowPrint();
+    public VocabPrintWindow ShowPrint() { var w = new VocabPrintWindow(_main, _all) { Owner = this }; w.Show(); return w; }
+
     void Export_Click(object s, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "CSV (*.csv)|*.csv", FileName = $"단어장_{DateTime.Now:yyyyMMdd}.csv" };
