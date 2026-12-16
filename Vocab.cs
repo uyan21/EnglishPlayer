@@ -141,10 +141,10 @@ public static class VocabStore
     {
         lock (Gate)
         {
-            try { return JsonSerializer.Deserialize<List<VocabEntry>>(File.ReadAllText(FilePath)) ?? new(); } catch { return new(); }
+            return Util.LoadJson<List<VocabEntry>>(FilePath, () => new());
         }
     }
-    public static void Save(List<VocabEntry> list) { lock (Gate) Util.AtomicWrite(FilePath, JsonSerializer.Serialize(list, Util.Json)); }
+    public static void Save(List<VocabEntry> list) { lock (Gate) try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(list, Util.Json)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
     public static void Add(DictEntry e, VocabCtx? ctx) =>
         Add(e.Word, e.Phonetic, string.Join("; ", e.Senses.SelectMany(s => s.Means).Take(3)), "", ctx);

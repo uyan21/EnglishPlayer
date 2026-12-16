@@ -222,8 +222,9 @@ public partial class MainWindow : Window
         CancelJob();
         _autoHold = false; _playNext = false;   // set again by the open that follows
         ClearAb(); _lastCueClick = -1;
-        FocusPlayer();
-        Dispatcher.BeginInvoke(FocusPlayer, DispatcherPriority.ApplicationIdle);   // after a closing dialog hands focus back
+        ClearLinkOffer();
+        LeaveUrlBox();
+        Dispatcher.BeginInvoke(LeaveUrlBox, DispatcherPriority.ApplicationIdle);   // after a closing dialog hands focus back
         _cur = _target = -1;   // 한 문장 반복 stays on: it picks up the first line played in the next video
         _resumeAt = -1;
         NoticeBar.Visibility = Visibility.Collapsed;
@@ -331,7 +332,13 @@ public partial class MainWindow : Window
     {
         int seq = ++_plSeq;
         PlaylistBar.Visibility = Visibility.Collapsed;
-        if (YouTube.ParseList(input) == null) { _plCtx = plCtx; await OpenVideoAsync(input); UpdatePlPos(); return; }
+        if (YouTube.ParseList(input) == null)
+        {
+            _plCtx = plCtx;
+            await OpenVideoAsync(input);
+            _next = null;   // used by that open, or left over by one that stopped early
+            UpdatePlPos(); return;
+        }
         _plCtx = null;
         bool hasVideo = YouTube.ParseId(input) != null;
         if (hasVideo) await OpenVideoAsync(input);   // the video on screen first: the listing waits for its captions
@@ -370,6 +377,7 @@ public partial class MainWindow : Window
         UseYouTubeSurface();
         _openClock.Restart();
         _ytId = id;
+        UpdatePlPos();   // the list position is right while the captions download
         _autoHold = true;
         EmptyText.Visibility = Visibility.Collapsed;
         SetCues(new());
@@ -433,6 +441,7 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) { }
         catch (NotEnglishException ex)
         {
+            if (cts.IsCancellationRequested || _ytId != id) return;   // a newer open replaced this one
             Log($"captions: audio language {ex.Code}, no native English track → play without subtitles");
             SetStatus(ex.Message);
             ListHeader.Text = "영어 자막 없음";
@@ -440,6 +449,7 @@ public partial class MainWindow : Window
         }
         catch (YtRateLimitException ex)
         {
+            if (cts.IsCancellationRequested || _ytId != id) return;   // a newer open replaced this one
             Log("captions 429 (gave up): " + ex.Detail);
             SetStatus(ex.Message, ex.Detail);
             ListHeader.Text = "자막을 가져오지 못했어요";
@@ -447,6 +457,7 @@ public partial class MainWindow : Window
         }
         catch (YtDlpException ex)
         {
+            if (cts.IsCancellationRequested || _ytId != id) return;   // a newer open replaced this one
             Log("captions yt-dlp error: " + ex.Detail);
             SetStatus(ex.Message, ex.Detail);
             ListHeader.Text = "자막을 가져오지 못했어요";
@@ -454,6 +465,7 @@ public partial class MainWindow : Window
         }
         catch (YtFetchException ex)
         {
+            if (cts.IsCancellationRequested || _ytId != id) return;   // a newer open replaced this one
             Log("captions error: " + ex.Detail);
             SetStatus(ex.Message, ex.Detail);
             ListHeader.Text = "자막을 가져오지 못했어요";
@@ -461,6 +473,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (cts.IsCancellationRequested || _ytId != id) return;   // a newer open replaced this one
             Log("captions error: " + ex);
             SetStatus(OneLine(ex.Message), ex.Message);
             ListHeader.Text = "자막을 가져오지 못했어요";
@@ -562,6 +575,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            if (_media != _yt) return;   // a local file is on screen now: a late "ready" of the page before it
             if (_hist != null && _yt.Duration > 0) _hist.Duration = _yt.Duration;
             _yt.SetVolume(_settings.Volume, _settings.Muted);   // each load starts at the player's own volume
             if (_rateIdx != 0) _yt.SetRate(Rates[_rateIdx]);   // 느리게 stays across videos
@@ -1204,6 +1218,7 @@ public partial class MainWindow : Window
             VideoMeta meta; List<Fragment> frags;
             try { (meta, frags) = await FetchCaptionsCoreAsync(id, cts.Token, (t, d) => e.Fetch = OneLine(t)); }
             finally { _capLock.Release(); }
+            cts.Token.ThrowIfCancellationRequested();   // removed (or deleted from the library) while downloading
             e.Title = meta.Title;
             if (HistoryStore.Find("yt:" + id) == null)
                 HistoryStore.Upsert(new HistoryEntry { Key = "yt:" + id, Kind = "youtube", VideoId = id, Title = meta.Title, Duration = meta.Duration, Source = "https://www.youtube.com/watch?v=" + id, LastWatched = DateTime.UtcNow });
@@ -1240,14 +1255,26 @@ public partial class MainWindow : Window
         var keys = historyKeys.Concat(ytIds.Select(id => "yt:" + id)).Distinct().ToList();
         foreach (var k in keys) _forgotten.Add(k);
         HistoryStore.DeleteMany(keys);
-        void Wipe()
+        // the play order on screen (내 파일, 채널별…) forgets them too, so 연속 재생 doesn't bring them back
+        if (_ctxOverride != null)
+        {
+            var gone = ytIds.ToHashSet();
+            var files = historyKeys.Where(k => k.StartsWith("file:")).Select(k => k[5..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _ctxOverride.Items.RemoveAll(x => gone.Contains(x) || files.Contains(x));
+            UpdatePlPos();
+        }
+        void Wipe(bool again)
         {
             foreach (var id in ytIds)
+            {
+                // opened or added again since (within the 2.5 s): it is in use, leave it
+                if (again && (_ytId == id || TransJobs.Find(id) != null || TransJobs.Entries.Any(x => x.Id == id && (x.Queued || x.FetchCts != null)))) continue;
                 try { var d = Path.Combine(Util.LocalData, "yt", id); if (Directory.Exists(d)) Directory.Delete(d, true); }
                 catch (Exception ex) { Log($"delete cache {id}: {ex.Message}"); }
+            }
         }
-        Wipe();
-        _ = Task.Delay(2500).ContinueWith(_ => Wipe());   // a cancelled job may still write its last state
+        Wipe(false);
+        _ = Task.Delay(2500).ContinueWith(_ => Dispatcher.BeginInvoke(() => Wipe(true)));   // a cancelled job may still write its last state
         Log($"library delete: {ytIds.Count} videos, {keys.Count} history entries");
         TransJobs.Raise();
     }
@@ -1312,8 +1339,18 @@ public partial class MainWindow : Window
         }
         list = SoundTags.Merge(list);
         double targetS = _target >= 0 && _target < _cues.Count ? _cues[_target].S : -1;
+        // 구간 반복 is kept by time: a translated chunk has other lines than its English fragments
+        double abS = _abA >= 0 && _abA < _cues.Count ? _cues[_abA].S : -1, abE = _abB >= 0 && _abB < _cues.Count ? _cues[_abB].E : -1;
         SetCues(list);
         if (targetS >= 0) _target = Math.Max(0, LastBefore(targetS + 0.01));
+        if (abS >= 0 && _cues.Count > 0)
+        {
+            int a = Math.Max(0, LastBefore(abS + 0.01));
+            int b = -1;
+            if (abE >= 0) { b = a; for (int k = a; k < _cues.Count && _cues[k].E <= abE + 0.05; k++) b = k; }   // the last line that ends by B
+            _abA = a; _abB = b; ShowAb();
+        }
+        _lastCueClick = -1;
         int done = _state.Chunks.Count(c => c.Cues != null);
         var m = HeaderModel();
         ListHeader.Text = $"대사 {_cues.Count}개 · " + (done == _state.Chunks.Count ? $"번역: {m}" : $"번역 {done}/{_state.Chunks.Count}" + (m != "" ? $" · {m}" : ""));
@@ -1326,7 +1363,7 @@ public partial class MainWindow : Window
         foreach (var c in list) c.KoVisibility = _showKo ? Visibility.Visible : Visibility.Hidden;
         _cues = list;
         _cur = -1;
-        if (_abA >= _cues.Count || _abB >= _cues.Count) { _abA = _abB = -1; }   // a different set of lines
+        if (_abA >= _cues.Count || _abB >= _cues.Count) { _abA = _abB = -1; }   // a different set of lines (RebuildCues maps the range by time)
         ShowAb();
         CueList.ItemsSource = _cues;
     }
@@ -1730,7 +1767,7 @@ public partial class MainWindow : Window
         if (n < 0 || n >= c.Items.Count) { if (!wrap) return false; n = (n + c.Items.Count) % c.Items.Count; }
         var next = c.Items[n];
         if (PlayCtx.IsPath(next) && !File.Exists(next)) return false;
-        bool go = play ?? (Playing || _media == _yt && _autoHold);   // a YouTube video still waiting to start counts as playing
+        bool go = play ?? (Playing || _media == _yt && _autoHold && !_holdPaused);   // a YouTube video still waiting to start counts as playing
         Log($"{c.Label} {(dir > 0 ? "next" : "previous")}: {n + 1}/{c.Items.Count} {(go ? "play" : "paused")}");
         SaveHistory(force: true);
         _next = go;
@@ -1812,12 +1849,18 @@ public partial class MainWindow : Window
     void OpenLink_Click(object s, RoutedEventArgs e) { OpenUrlBox(); }
     void OpenUrlBox()
     {
-        BOpenLink.ClearValue(BackgroundProperty); BOpenLink.ClearValue(ForegroundProperty);
-        _linkOffered = false;
+        ClearLinkOffer();
         _ = OpenYouTubeAsync(UrlBox.Text);
         FocusPlayer();
     }
     bool _linkOffered;
+    void ClearLinkOffer() { _linkOffered = false; BOpenLink.ClearValue(BackgroundProperty); BOpenLink.ClearValue(ForegroundProperty); }
+    /// <summary>An open (자동 다음 영상 too) takes the keyboard out of the link box, or out of nowhere; a word being typed in the dictionary box keeps it.</summary>
+    void LeaveUrlBox()
+    {
+        if (Keyboard.FocusedElement is TextBox t && t != UrlBox || FocusManager.GetFocusedElement(this) is TextBox l && l != UrlBox) return;
+        FocusPlayer();
+    }
 
     /// <summary>Takes keyboard focus out of a text box (never out of the video), so ←/→, Space and the other shortcuts work.</summary>
     void FocusPlayer()
@@ -1862,6 +1905,7 @@ public partial class MainWindow : Window
         bool ytBefore = _settings.YouTubeSignedIn;
         var w = new SettingsWindow(_settings) { Owner = this };
         bool saved = w.ShowDialog() == true;
+        _settings.YouTubeSignedIn = AppSettings.Load().YouTubeSignedIn;   // 로그아웃 in 설정 is written at once, even when the dialog is closed without [저장]
         if (!ytBefore && AppSettings.Load().YouTubeSignedIn && _media == _yt && _ytId != null)   // signed in from 설정: reload the player signed in
         {
             _settings.YouTubeSignedIn = true;
@@ -1870,7 +1914,9 @@ public partial class MainWindow : Window
         }
         if (saved)
         {
+            var live = _settings;
             _settings = AppSettings.Load();
+            _settings.CopySheet = live.CopySheet; _settings.PrintSheet = live.PrintSheet;   // the same objects an open 옮겨 적기 / 인쇄 window keeps changing
             FillModelBox();
             _ = RefreshEnginesAsync(force: true);
             TransJobs.SetMax(_settings.MaxConcurrent);
@@ -2068,11 +2114,19 @@ public partial class MainWindow : Window
         DictBody.Inlines.Clear();
         if (e == null)
         {
-            await NoEntry(word, ctx, seq);   // a phrase or sentence the dictionary doesn't have: each word's meaning + [AI 풀이]
+            await NoEntry(word, ctx, seq, save: !restore);   // the panel restored at startup doesn't count as a new lookup   // a phrase or sentence the dictionary doesn't have: each word's meaning + [AI 풀이]
             return;
         }
-        DictWord.Text = e.Word; DictPhon.Text = e.Phonetic ?? ""; DictFreq.Text = "   " + WordFreq.Label(e.Word);
-        if (!restore) try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
+        // a British spelling found under the American one: "disorganised (= disorganized)"
+        bool alias = !string.Equals(e.Word, word, StringComparison.OrdinalIgnoreCase) && !word.Contains(' ')
+            && NaverDict.UsVariants(word).Contains(e.Word.ToLowerInvariant());
+        DictWord.Text = alias ? $"{word} (= {e.Word})" : e.Word; DictPhon.Text = e.Phonetic ?? ""; DictFreq.Text = "   " + WordFreq.Label(e.Word);
+        if (e.EnEn)   // no Korean meaning anywhere: the English definition, marked, with [AI 풀이]
+        {
+            DictBody.Inlines.Add(new System.Windows.Documents.Run("영영 풀이") { Foreground = OnBg, FontSize = 12 });
+            DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+        }
+        else if (!restore) try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
         _dictAudio = e.Audio; BDictAudio.Visibility = e.Audio != null ? Visibility.Visible : Visibility.Collapsed;
         int k = 0;
         foreach (var s in e.Senses)
@@ -2087,6 +2141,7 @@ public partial class MainWindow : Window
             DictBody.Inlines.Add(new System.Windows.Documents.Run(e.Example) { FontFamily = new FontFamily("Arial"), FontStyle = FontStyles.Italic, Foreground = DimBrush });
             if (e.ExampleKo != null) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run(e.ExampleKo) { Foreground = KoBrush }); }
         }
+        if (e.EnEn) AddAiButton(word, ctx, seq);
     }
 
     void DictAudio_Click(object s, RoutedEventArgs e)
@@ -2115,11 +2170,11 @@ public partial class MainWindow : Window
     /// No dictionary entry: each word's short meaning (particular → 특정한 · occasion → 경우, 때) and an [AI 풀이] button.
     /// The AI is only called on that button (an explanation already made for this line is shown right away).
     /// </summary>
-    async Task NoEntry(string text, VocabCtx? ctx, int seq, string? note = null)
+    async Task NoEntry(string text, VocabCtx? ctx, int seq, string? note = null, bool save = true)
     {
         DictBody.Inlines.Clear();
         if (note != null) { DictBody.Inlines.Add(new System.Windows.Documents.Run(note) { Foreground = DimBrush }); DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); }
-        if (Explainer.Cached(text, ctx?.En) != null && note == null) { await ExplainInPanel(text, ctx, seq); return; }
+        if (Explainer.Cached(text, ctx?.En) != null && note == null) { await ExplainInPanel(text, ctx, seq, save); return; }
         var words = System.Text.RegularExpressions.Regex.Matches(text, @"[A-Za-z][A-Za-z'’\-]*").Select(m => m.Value)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var shown = words.Count > 1 ? words.Where(w => !NaverDict.IsFiller(w)).Take(8).ToList() : [];
@@ -2132,14 +2187,14 @@ public partial class MainWindow : Window
                 {
                     var lw = w.ToLowerInvariant();
                     foreach (var v in new[] { WordFreq.Lemma(lw), lw.EndsWith('s') && !lw.EndsWith("ss") ? lw[..^1] : lw, lw }.Distinct())
-                        if (await NaverDict.LookUpBestAsync(v) is { } hit && hit.Senses.SelectMany(x => x.Means).Any(x => ShortMeaning(x).Length > 0)) return hit;
+                        if (await NaverDict.LookUpBestAsync(v) is { EnEn: false } hit && hit.Senses.SelectMany(x => x.Means).Any(x => ShortMeaning(x).Length > 0)) return hit;
                     return null;
                 }
                 catch { return null; }
             }));
             if (seq != _dictSeq) return;
             for (int i = 0; i < shown.Count; i++)
-                if (found[i] is { } f && f.Senses.SelectMany(x => x.Means).Select(ShortMeaning).Where(x => x.Length > 0).Distinct().Take(2).ToList() is { Count: > 0 } ms)
+                if (found[i] is { EnEn: false } f && f.Senses.SelectMany(x => x.Means).Select(ShortMeaning).Where(x => x.Length > 0).Distinct().Take(2).ToList() is { Count: > 0 } ms)
                     parts.Add((f.Word, string.Join(", ", ms)));
         }
         if (parts.Count > 0)
@@ -2158,6 +2213,12 @@ public partial class MainWindow : Window
         // [AI 풀이]: a phrase, or a single word that is English (not a typo or a name)
         bool worth = text.Trim().Contains(' ') || WordFreq.Rank(text) != int.MaxValue;
         if (!worth) return;
+        AddAiButton(text, ctx, seq);
+    }
+
+    /// <summary>[AI 풀이] under the dictionary text: the AI is only called when it is pressed.</summary>
+    void AddAiButton(string text, VocabCtx? ctx, int seq)
+    {
         bool can = Explainer.Override != null || ExplainBackend() != null;
         var b = new Button
         {
@@ -2179,7 +2240,7 @@ public partial class MainWindow : Window
         return m.Length > 12 ? m[..12] + "…" : m;
     }
 
-    async Task ExplainInPanel(string phrase, VocabCtx? ctx, int seq)
+    async Task ExplainInPanel(string phrase, VocabCtx? ctx, int seq, bool save = true)
     {
         var label = new System.Windows.Documents.Run("AI 풀이") { Foreground = OnBg, FontSize = 12 };
         DictBody.Inlines.Clear();
@@ -2213,7 +2274,7 @@ public partial class MainWindow : Window
         }
         if (x.Ko.Length > 0) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run(x.Ko) { Foreground = KoBrush }); }
         DictFreq.Text = "   " + WordFreq.Label(phrase);
-        try { VocabStore.AddAi(phrase, x, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
+        if (save) try { VocabStore.AddAi(phrase, x, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
     }
 
     // ---------- 단어장 ----------
@@ -2484,7 +2545,7 @@ public partial class MainWindow : Window
         if (Keyboard.FocusedElement is TextBox) return;          // typing a URL
         var k = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;   // works with the Korean IME on
         if (k == Key.Enter && _linkOffered && Mods() == ModifierKeys.None) { OpenUrlBox(); e.Handled = true; return; }   // a link offered from Chrome or the clipboard
-        if (Mods() == ModifierKeys.Shift && k is Key.Left or Key.Right) { NextVideo(k == Key.Right ? 1 : -1, ListWraps); e.Handled = true; return; }
+        if (Mods() == ModifierKeys.Shift && k is Key.Left or Key.Right) { if (!e.IsRepeat) NextVideo(k == Key.Right ? 1 : -1, ListWraps); e.Handled = true; return; }   // held down: one video, not one per repeat
         if (Mods() != ModifierKeys.None) return;
         if (HandleKey(k)) e.Handled = true;
     }
@@ -2494,6 +2555,9 @@ public partial class MainWindow : Window
         SaveHistory(force: true);
         CancelJob();
         TransJobs.CancelAll();   // partial chunks are already cached; reopening resumes from the first missing one
+        // yt-dlp / whisper still downloading: stopped too (the queue in bgjobs.json is kept and resumes next start)
+        _batchCts.Cancel();
+        foreach (var e2 in TransJobs.Entries.ToList()) e2.FetchCts?.Cancel();
     }
 
     // ---------- seek bar ----------

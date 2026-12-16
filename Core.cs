@@ -101,10 +101,42 @@ public static class Util
     /// <summary>Write text atomically: temp file in the same folder, then replace.</summary>
     public static void AtomicWrite(string path, string text)
     {
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, text, new UTF8Encoding(false));
-        if (File.Exists(path)) File.Replace(tmp, path, null);
-        else File.Move(tmp, path);
+        lock (Unreadable) if (Unreadable.Contains(path)) return;   // it couldn't be read: writing now would replace it with what's left in memory
+        var tmp = $"{path}.{Guid.NewGuid():N}.tmp";   // two writers of one file never share a temp file
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            var b = new UTF8Encoding(false).GetBytes(text);
+            fs.Write(b, 0, b.Length);
+            fs.Flush(true);   // on disk before the swap: a power cut leaves the old file or the new one, never zeros
+        }
+        try { File.Move(tmp, path, overwrite: true); }
+        catch { try { File.Delete(tmp); } catch { } throw; }
+    }
+
+    static readonly HashSet<string> Unreadable = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Reads a JSON data file (단어장, 번역 기록, lists, settings). Missing → empty. A file that is locked or unreadable →
+    /// empty and not written over until it reads again. A damaged file → kept as name.broken-time, then empty.
+    /// (Before, any failure gave an empty list that the next save wrote over the whole file.)
+    /// </summary>
+    public static T LoadJson<T>(string path, Func<T> empty) where T : class
+    {
+        if (!File.Exists(path)) { lock (Unreadable) Unreadable.Remove(path); return empty(); }
+        string text = "";
+        for (int i = 0; ; i++)
+        {
+            try { text = File.ReadAllText(path); break; }
+            catch (IOException) when (i < 4) { Thread.Sleep(80); }
+            catch { lock (Unreadable) Unreadable.Add(path); return empty(); }
+        }
+        lock (Unreadable) Unreadable.Remove(path);
+        try { return JsonSerializer.Deserialize<T>(text) ?? empty(); }
+        catch (JsonException)
+        {
+            try { File.Copy(path, path + $".broken-{DateTime.Now:yyyyMMdd-HHmmss}", false); } catch { }
+            return empty();
+        }
     }
 
     public static string SrtTime(double x)
@@ -171,25 +203,27 @@ public static class Proc
             errSb.Append(e.Data).Append('\n');
             onErrLine?.Invoke(e.Data);
         };
-        p.Start();
-        p.BeginOutputReadLine();
-        p.BeginErrorReadLine();
-        if (stdin != null)
-        {
-            await p.StandardInput.WriteAsync(stdin);
-            p.StandardInput.Close();
-        }
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (timeout is { } to) cts.CancelAfter(to);
+        p.Start();
+        // cancel / time-out kills the process tree right away, even while the prompt is still being written
+        using var kill = cts.Token.Register(() => { try { p.Kill(true); } catch { } });
+        p.BeginOutputReadLine();
+        p.BeginErrorReadLine();
         try
         {
+            if (stdin != null)
+            {
+                await p.StandardInput.WriteAsync(stdin.AsMemory(), cts.Token);
+                p.StandardInput.Close();
+            }
             await p.WaitForExitAsync(cts.Token);
             await Task.WhenAll(outDone.Task, errDone.Task).WaitAsync(TimeSpan.FromSeconds(5));
         }
-        catch (OperationCanceledException)
+        catch (Exception x) when (x is OperationCanceledException || x is IOException && cts.IsCancellationRequested)   // an IOException: the pipe closed by the kill
         {
             try { p.Kill(true); } catch { }
-            if (ct.IsCancellationRequested) throw;
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
             throw new TimeoutException($"{Path.GetFileName(exe)} 시간 초과({timeout?.TotalSeconds:F0}초)");
         }
         return new Result(p.ExitCode, outSb.ToString(), errSb.ToString());

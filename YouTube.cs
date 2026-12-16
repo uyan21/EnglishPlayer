@@ -240,6 +240,7 @@ public static class YouTube
         var r = await YtDlp(ct, null, background, [.. auth, "--skip-download", "--write-info-json",
             .. (testAuto ? Array.Empty<string>() : new[] { "--write-subs", "--sub-langs", "en,en-.*", "--sub-format", "json3" }),
             "-o", Path.Combine(dir, "cap.%(ext)s"), url]);
+        ct.ThrowIfCancellationRequested();   // cancelled (or deleted from the library) while yt-dlp ran: write nothing
         var infoFile = Path.Combine(dir, "cap.info.json");
         if (!File.Exists(infoFile)) throw Classify("영상 정보를 가져오지 못했어요", r.Err);
         var j = JsonNode.Parse(File.ReadAllText(infoFile))!;

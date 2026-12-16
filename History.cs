@@ -48,8 +48,7 @@ public static class HistoryStore
     {
         lock (Gate)
         {
-            try { return JsonSerializer.Deserialize<List<HistoryEntry>>(File.ReadAllText(FilePath)) ?? new(); }
-            catch { return new(); }
+            return Util.LoadJson<List<HistoryEntry>>(FilePath, () => new());
         }
     }
 

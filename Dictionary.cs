@@ -6,7 +6,8 @@ using System.Text.RegularExpressions;
 namespace EnglishPlayer;
 
 public sealed record DictSense(string Pos, List<string> Means);
-public sealed record DictEntry(string Word, string? Phonetic, string? Audio, List<DictSense> Senses, string? Example, string? ExampleKo);
+/// <summary>EnEn: only an English–English definition was found (no Korean meaning).</summary>
+public sealed record DictEntry(string Word, string? Phonetic, string? Audio, List<DictSense> Senses, string? Example, string? ExampleKo, bool EnEn = false);
 
 /// <summary>Naver English–Korean dictionary, read from the JSON its own search page uses (no page shown).</summary>
 public static class NaverDict
@@ -51,17 +52,77 @@ public static class NaverDict
         return res.Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    /// <summary>The first variant with an entry. A phrase's entry must be exactly one of its variants (no loosely related phrase).</summary>
+    /// <summary>
+    /// The first variant with an entry. A phrase's entry must be exactly one of its variants (no loosely related phrase).
+    /// A British spelling with no Korean meaning (disorganised, colour…) is tried again in American spelling.
+    /// </summary>
     public static async Task<DictEntry?> LookUpBestAsync(string text, CancellationToken ct = default)
     {
-        var vs = Variants(text);
+        var e = await BestOfAsync(Variants(text), ct);
+        if (e is { EnEn: false }) return e;
+        var words = Regex.Matches(text.Trim(), @"[A-Za-z][A-Za-z'’\-]*").Select(m => m.Value).ToList();
+        if (words.Count is > 0 and <= 6)
+        {
+            // each word in its American spelling (the first one of each word's list), then the whole text again
+            var us = string.Join(" ", words.Select(w => UsVariants(w).FirstOrDefault() ?? w));
+            if (!string.Equals(us, string.Join(" ", words), StringComparison.OrdinalIgnoreCase))
+                if (await BestOfAsync(Variants(us), ct) is { EnEn: false } k) return k;
+            if (words.Count == 1)
+                foreach (var v in UsVariants(words[0]).Skip(1))
+                    if (await LookUpAsync(v, ct) is { EnEn: false } k2) return k2;
+        }
+        return e;   // English–English only, or nothing
+    }
+
+    static async Task<DictEntry?> BestOfAsync(List<string> vs, CancellationToken ct)
+    {
+        DictEntry? enEn = null;
         foreach (var v in vs.Take(4))
         {
             var e = await LookUpAsync(v, ct);
             if (e == null) continue;
-            if (!v.Contains(' ') || vs.Any(x => string.Equals(x, e.Word, StringComparison.OrdinalIgnoreCase))) return e;
+            if (!v.Contains(' ') || vs.Any(x => string.Equals(x, e.Word, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!e.EnEn) return e;
+                enEn ??= e;
+            }
         }
-        return null;
+        return enEn;
+    }
+
+    static readonly Dictionary<string, string> UsWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["grey"] = "gray", ["greys"] = "grays", ["programme"] = "program", ["programmes"] = "programs", ["cheque"] = "check", ["cheques"] = "checks",
+        ["tyre"] = "tire", ["tyres"] = "tires", ["aluminium"] = "aluminum", ["mould"] = "mold", ["plough"] = "plow", ["ageing"] = "aging",
+        ["practise"] = "practice", ["practised"] = "practiced", ["practises"] = "practices", ["practising"] = "practicing",
+        ["licence"] = "license", ["defence"] = "defense", ["offence"] = "offense", ["pretence"] = "pretense",
+        ["enrol"] = "enroll", ["enrolment"] = "enrollment", ["fulfil"] = "fulfill", ["skilful"] = "skillful", ["instalment"] = "installment",
+        ["jewellery"] = "jewelry", ["pyjamas"] = "pajamas", ["kerb"] = "curb", ["manoeuvre"] = "maneuver", ["sceptical"] = "skeptical",
+    };
+
+    /// <summary>American spellings of a British one, most likely first: disorganised → disorganized, colour → color,
+    /// centre → center, travelled → traveled, catalogue → catalog. Empty when nothing changes.</summary>
+    public static List<string> UsVariants(string word)
+    {
+        var w = word.ToLowerInvariant();
+        var res = new List<string>();
+        if (UsWords.TryGetValue(w, out var known)) res.Add(known);
+        string? Swap(string pattern, string repl) { var r = Regex.Replace(w, pattern, repl); return r != w ? r : null; }
+        foreach (var r in new[]
+        {
+            Swap(@"is(e|ed|es|ing|er|ers|ation|ations)$", "iz$1"),
+            Swap(@"ys(e|ed|es|ing)$", "yz$1"),
+            Swap(@"([a-z])our(s|ed|ing|ite|ites|able|ful|less|er|ers)?$", "$1or$2"),
+            Swap(@"([a-z])tre(s|d)?$", "$1ter$2"),
+            Swap(@"([a-z])ogue(s)?$", "$1og$2"),
+            w.Length > 6 ? Swap(@"([aeiou][a-z]*?[aeiou])ll(ed|ing|er|ers)$", "$1l$2") : null,
+            Swap(@"([a-z])ence$", "$1ense"),
+            Swap(@"ae", "e"), Swap(@"oe([a-z])", "e$1"),
+        })
+            if (r != null && r.Length > 2) res.Add(r);
+        // both changes at once (organisation-al, favourite-s): our → or on top of ise → ize
+        if (res.Count > 0 && Swap(@"our", "or") is { } o) { var both = Regex.Replace(res[0], "our", "or"); if (both != res[0]) res.Add(both); }
+        return res.Distinct().Where(x => x != w).ToList();
     }
 
     /// <summary>null = no entry. Throws on network errors. Recent lookups are cached.</summary>
@@ -82,12 +143,16 @@ public static class NaverDict
     {
         var items = JsonNode.Parse(json)?["searchResultMap"]?["searchResultListMap"]?["WORD"]?["items"] as JsonArray;
         if (items == null || items.Count == 0) return null;
+        // a Korean (ENKO) entry first, even when an English–English one matches the spelling better
+        // (disorganised: Wiktionary has the word itself, Oxford English–Korean lists it under disorganized)
+        static bool Ko(JsonNode? x) => x?["languageCode"]?.ToString() is not { Length: > 0 } lc || lc == "ENKO";
+        bool Same(JsonNode? x) => string.Equals(Clean(x!["expEntry"]?.ToString()), query, StringComparison.OrdinalIgnoreCase);
         var exact = items.Where(x => x?["matchType"]?.ToString().StartsWith("exact") == true).ToList();
-        var it = exact.FirstOrDefault(x => string.Equals(Clean(x!["expEntry"]?.ToString()), query, StringComparison.OrdinalIgnoreCase)) ?? exact.FirstOrDefault();
+        var it = exact.Where(Ko).FirstOrDefault(Same) ?? exact.FirstOrDefault(Ko) ?? exact.FirstOrDefault(Same) ?? exact.FirstOrDefault();
         if (it == null)
         {
             if (query.Contains(' ')) return null;   // a phrase: a loosely related other phrase would mislead
-            it = items[0];
+            it = items.FirstOrDefault(Ko) ?? items[0];
         }
         var word = Clean(it!["expEntry"]?.ToString());
         if (word.Length == 0) return null;
@@ -114,6 +179,6 @@ public static class NaverDict
             }
             if (means.Count > 0) senses.Add(new DictSense(Clean(mc!["partOfSpeech"]?.ToString()), means));
         }
-        return senses.Count == 0 ? null : new DictEntry(word, phon, audio, senses, ex, string.IsNullOrEmpty(exKo) ? null : exKo);
+        return senses.Count == 0 ? null : new DictEntry(word, phon, audio, senses, ex, string.IsNullOrEmpty(exKo) ? null : exKo, EnEn: !Ko(it));
     }
 }

@@ -46,7 +46,7 @@ public partial class VocabPrintWindow : Window
     {
         if (!IsLoaded) return;
         Words = _o.Apply(_all).ToList();
-        var note = _o.Period < 2 ? SheetOptions.PeriodNames[_o.Period] + "  ·  " : "";
+        var note = _o.Period is >= 0 and < 2 ? SheetOptions.PeriodNames[_o.Period] + "  ·  " : "";
         Doc = VocabPrint.Build(Words, _o.Size, note);
         Viewer.Document = Doc;
         int per = VocabPrint.RowsPerPage(_o.Size) * 2;

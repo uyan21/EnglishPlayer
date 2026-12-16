@@ -140,11 +140,11 @@ public sealed class AppSettings
     public static AppSettings Load()
     {
         if (!File.Exists(FilePath)) return new() { IsNew = true };
-        try { return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new(); }
-        catch { return new(); }
+        return Util.LoadJson<AppSettings>(FilePath, () => new());
     }
 
-    public void Save() => Util.AtomicWrite(FilePath, JsonSerializer.Serialize(this, Util.Json));
+    /// <summary>A locked or read-only settings file is skipped (the change stays for this run) instead of a crash box.</summary>
+    public void Save() { try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(this, Util.Json)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
     // ---- API key: DPAPI (current user) at rest; never logged ----
     public static string? LoadApiKey()

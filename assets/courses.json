@@ -4,8 +4,8 @@
     "title": "문장이 바로 안 떠오를 때",
     "steps": [
       {
-        "title": "쉬운 문장 바로 이해하기",
-        "tip": "뜻이 바로 떠오를 때까지 같은 영상 반복",
+        "title": "쉬운 대화 (영국)",
+        "tip": "뜻이 바로 떠오를 때까지 반복",
         "videos": [
           {
             "id": "I_tRSrPru94",
@@ -46,32 +46,8 @@
         ]
       },
       {
-        "title": "원어민 속도에 익숙해지기",
-        "tip": "문장은 쉽고 말은 빨라요. 따라 말하기",
-        "videos": [
-          {
-            "id": "GHGCuI3CoVw",
-            "duration": 1259,
-            "channel": "Peppa Pig - Official Channel",
-            "title": "Peppa Pig Gets SNOWED IN! | Cozy House Day | BRAND NEW Stories | 20 Mins"
-          },
-          {
-            "id": "iy9YlgnhnLE",
-            "duration": 1283,
-            "channel": "Peppa Pig - Official Channel",
-            "title": "Peppa Pig Builds a GIANT ICY Snow House! | Christmas Ice World | BRAND NEW Stories | 20 Minutes"
-          },
-          {
-            "id": "JChthq-TnIs",
-            "duration": 1246,
-            "channel": "Peppa Pig - Official Channel",
-            "title": "Peppa Pig Finds a SECRET Tunnel! | Underground Surprise | BRAND NEW Stories | 20 Minutes"
-          }
-        ]
-      },
-      {
-        "title": "실제 대화 듣기",
-        "tip": "하루 1개, 마지막엔 자막 없이",
+        "title": "실제 대화 (영국)",
+        "tip": "한글 자막 끄고, 막히는 표현은 드래그해서 단어장에",
         "videos": [
           {
             "id": "v8EZmbQTy8k",
@@ -96,14 +72,116 @@
             "duration": 491,
             "channel": "BBC Learning English",
             "title": "Do you get embarrassed easily? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "Z6pHAPhiQqM",
+            "duration": 437,
+            "channel": "BBC Learning English",
+            "title": "Do you like to relax in the countryside? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "z5H_dK2b7K0",
+            "duration": 397,
+            "channel": "BBC Learning English",
+            "title": "Do you like weddings? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "LMtpF7ZQqGA",
+            "duration": 299,
+            "channel": "BBC Learning English",
+            "title": "Octopuses or dolphins? Which is your favourite? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "VFA53-P4yPo",
+            "duration": 382,
+            "channel": "BBC Learning English",
+            "title": "Tips for feeling confident in job interviews | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "KHimUkNBDiQ",
+            "duration": 418,
+            "channel": "BBC Learning English",
+            "title": "What are your favourite famous sites? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "I4G9TjlbdtM",
+            "duration": 400,
+            "channel": "BBC Learning English",
+            "title": "Films at home or at the cinema - which is better? | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "0W6PymVdXVw",
+            "duration": 340,
+            "channel": "BBC Learning English",
+            "title": "I enjoy flying but airports are stressful | Improve your listening with Real Easy English"
+          },
+          {
+            "id": "E3G-dsvZHGU",
+            "duration": 361,
+            "channel": "BBC Learning English",
+            "title": "When is it OK to complain? | Practise your listening skills with Real Easy English"
           }
         ]
       },
       {
-        "title": "매일 실전",
-        "tip": "매일 클립 2~3개: 한글 자막 → 영어 자막 → 한 문장 반복 → 자막 없이",
-        "myPlaylists": true,
-        "videos": []
+        "title": "미국 사람들 일상 말투",
+        "tip": "미국식 발음(r, t)에 귀 익히기",
+        "videos": [
+          {
+            "id": "G2xWg2ckKHI",
+            "duration": 213,
+            "channel": "Easy Languages",
+            "title": "Easy English 8 - What are you doing today?"
+          },
+          {
+            "id": "9j9nei1ECv0",
+            "duration": 275,
+            "channel": "Easy Languages",
+            "title": "Easy English 9 - Dating"
+          },
+          {
+            "id": "AmlF6xq2SaQ",
+            "duration": 176,
+            "channel": "Easy Languages",
+            "title": "Easy English 11 - What do you like about New York?"
+          },
+          {
+            "id": "hCeMliPzG6A",
+            "duration": 247,
+            "channel": "Easy Languages",
+            "title": "Easy English 19 - Message to the world"
+          },
+          {
+            "id": "33IxyDQ2_5Q",
+            "duration": 237,
+            "channel": "Easy Languages",
+            "title": "Easy English 22 - What's your favorite season?"
+          },
+          {
+            "id": "kf0yY5ZBz6A",
+            "duration": 307,
+            "channel": "Easy Languages",
+            "title": "Easy English 26 - If you won the lottery"
+          },
+          {
+            "id": "zZNO2OQttYw",
+            "duration": 329,
+            "channel": "Easy Languages",
+            "title": "Easy English 28 - The meaning of life"
+          },
+          {
+            "id": "OlyYE6USuO0",
+            "duration": 333,
+            "channel": "Easy Languages",
+            "title": "Easy English 29 - Talking about the future"
+          },
+          {
+            "id": "hjIFw2Ic__s",
+            "duration": 306,
+            "channel": "Easy Languages",
+            "title": "Easy English 32 - Travel destinations"
+          }
+        ]
       }
     ]
   }

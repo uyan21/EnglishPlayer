@@ -356,9 +356,14 @@ public partial class LibraryWindow : Window
         var outside = vids.Where(v => v.ListId == null && v.V.Translated).GroupBy(v => v.V.Item).Select(g => g.First().V).ToList();
         if (outside.Count > 0)
         {
+            // a local file only leaves the library and 번역 기록: the video and its .srt files stay where they are
+            int files = outside.Count(v => v.IsFile);
+            var ask = files == 0 ? $"{outside.Count}개 영상을 라이브러리에서 지울까요? 번역도 함께 지워져요"
+                : files == outside.Count ? $"{outside.Count}개 파일을 라이브러리에서 뺄까요? 영상 파일과 자막 파일은 그대로 남아요"
+                : $"{outside.Count}개 영상을 라이브러리에서 지울까요? 유튜브 영상은 번역도 함께 지워지고, 내 파일은 목록에서만 빠져요";
             if (Confirm == null
-                ? MessageBox.Show(this, $"{outside.Count}개 영상을 라이브러리에서 지울까요? 번역도 함께 지워져요", "라이브러리", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes
-                : !Confirm($"{outside.Count}개 영상을 라이브러리에서 지울까요? 번역도 함께 지워져요")) return;
+                ? MessageBox.Show(this, ask, "라이브러리", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes
+                : !Confirm(ask)) return;
             DeleteVideos(outside);
             return;
         }

@@ -112,7 +112,7 @@ public sealed class YouTubeBackend : IMediaBackend
         await EnsureEnvironmentAsync(_wv);
         _wv.CoreWebView2.WebMessageReceived -= OnMessage;
         _wv.CoreWebView2.WebMessageReceived += OnMessage;
-        VideoId = videoId; Ready = false; _state = -1; _t = startAt; _stamp = Now; Duration = 0;
+        VideoId = videoId; Ready = false; _state = -1; _t = startAt; _stamp = Now; Duration = 0; _seekTarget = -1;
         var start = ((int)Math.Max(0, startAt)).ToString();
         _wv.CoreWebView2.Navigate($"https://englishplayer.local/yt.html?v={Uri.EscapeDataString(videoId)}&t={start}&n={++_loadSeq}");
     }
@@ -170,7 +170,7 @@ public sealed class YouTubeBackend : IMediaBackend
     public void SetRate(double r) { _t = Position; _stamp = Now; _rate = r; Js($"ep.rate({r.ToString(System.Globalization.CultureInfo.InvariantCulture)})"); }
     /// <summary>The IFrame player keeps its own volume per load: call again once it is ready.</summary>
     public void SetVolume(int percent, bool muted) => Js($"ep.vol({Math.Clamp(percent, 0, 100)},{(muted ? "true" : "false")})");
-    public void Stop() { if (_wv.CoreWebView2 != null) _wv.CoreWebView2.Navigate("about:blank"); _state = -1; Ready = false; }
+    public void Stop() { ++_loadSeq; if (_wv.CoreWebView2 != null) _wv.CoreWebView2.Navigate("about:blank"); _state = -1; Ready = false; }   // the old page's last messages no longer count
 
     // The shield div keeps focus and clicks out of the cross-origin iframe, so our keys keep working.
     const string HostPage = """

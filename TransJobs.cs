@@ -92,7 +92,7 @@ public static class BgStore
     static readonly object Gate = new();
     public static List<BgSaved> Load()
     {
-        lock (Gate) { try { return JsonSerializer.Deserialize<List<BgSaved>>(File.ReadAllText(FilePath)) ?? new(); } catch { return new(); } }
+        lock (Gate) return Util.LoadJson<List<BgSaved>>(FilePath, () => new());
     }
     static void Write(List<BgSaved> l) { try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(l, Util.Json)); } catch { } }
     /// <summary>Adds or updates in place (keeps the playlist tag and queue position).</summary>
@@ -146,7 +146,7 @@ public static class PlaylistStore
     static readonly object Gate = new();
     public static List<Playlist> Load()
     {
-        lock (Gate) { try { return JsonSerializer.Deserialize<List<Playlist>>(File.ReadAllText(FilePath)) ?? new(); } catch { return new(); } }
+        lock (Gate) return Util.LoadJson<List<Playlist>>(FilePath, () => new());
     }
     static void Write(List<Playlist> l) { try { Util.AtomicWrite(FilePath, JsonSerializer.Serialize(l, Util.Json)); } catch { } }
     public static void Save(Playlist p)
