@@ -39,6 +39,8 @@ public sealed class NotEnglishException(string langName, string code) : Exceptio
 
 /// <summary>Any other caption failure: short message for the status line, full text in Detail.</summary>
 public sealed class YtFetchException(string msg, string detail) : Exception(msg) { public string Detail { get; } = detail; }
+/// <summary>A batch run stopped (YouTube pushed back) before reaching this video: not a result, fetch it again later.</summary>
+public sealed class YtNotReachedException() : Exception("batch stopped before this video");
 
 public static class YouTube
 {
@@ -102,16 +104,17 @@ public static class YouTube
     static readonly SemaphoreSlim YtLock = new(YtSlots, YtSlots), BgLock = new(BgSlots, BgSlots);
 
     static Task<Proc.Result> YtDlp(CancellationToken ct, params string[] args) => YtDlp(ct, null, false, args);
-    static async Task<Proc.Result> YtDlp(CancellationToken ct, Action<string>? onOutLine, bool background, params string[] args)
+    static Task<Proc.Result> YtDlp(CancellationToken ct, Action<string>? onOutLine, bool background, params string[] args) => YtDlp(ct, onOutLine, null, background, args);
+    static async Task<Proc.Result> YtDlp(CancellationToken ct, Action<string>? onOutLine, Action<string>? onErrLine, bool background, params string[] args)
     {
         var cmd = YtDlpCommand() ?? throw new YtDlpException("yt-dlp를 찾지 못했어요");
-        var a = new List<string>(cmd.prefix) { "--no-warnings", "--no-playlist", "--sleep-requests", "1" };
+        var a = new List<string>(cmd.prefix) { "--no-warnings", "--no-playlist", "--sleep-requests", background ? "0.5" : "1" };
         if (Util.FindOnPath("node.exe") != null) { a.Add("--js-runtimes"); a.Add("node"); }
         a.AddRange(args);
         Proc.Result r;
         var lane = background ? BgLock : YtLock;
         await lane.WaitAsync(ct);
-        try { r = await Proc.RunAsync(cmd.exe, a, timeout: TimeSpan.FromMinutes(5), ct: ct, onOutLine: onOutLine); }
+        try { r = await Proc.RunAsync(cmd.exe, a, timeout: TimeSpan.FromMinutes(background ? 15 : 5), ct: ct, onOutLine: onOutLine, onErrLine: onErrLine); }
         finally { lane.Release(); }
         if (r.Code != 0 && r.Err.Contains("No module named yt_dlp"))
             throw new YtDlpException("yt-dlp가 설치되어 있지 않아요.");
@@ -311,16 +314,31 @@ public static class YouTube
             }
         }
         var auth = cookiesFile != null ? new[] { "--cookies", cookiesFile } : Array.Empty<string>();
-        var r = await YtDlp(ct, OnLine, true, [.. auth, "--ignore-no-formats-error", "--skip-download", "--extractor-args", "youtube:player_skip=js;skip=hls,dash",
-            "-j", .. todo.Select(id => "https://www.youtube.com/watch?v=" + id)]);
+        // one video after another in a single run; YouTube pushing back stops the run at once (the rest are fetched after the pause)
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var errs = new System.Text.StringBuilder();
+        bool limited = false;
+        void OnErr(string l)
+        {
+            lock (errs) errs.Append(l).Append('\n');
+            if (Regex.IsMatch(l, @"HTTP Error 429|Too Many Requests|confirm you.re not a bot", RegexOptions.IgnoreCase)) { limited = true; try { stop.Cancel(); } catch { } }
+        }
+        try
+        {
+            await YtDlp(stop.Token, OnLine, OnErr, true, [.. auth, "--ignore-no-formats-error", "--skip-download", "--extractor-args", "youtube:player_skip=js;skip=hls,dash",
+                "-j", .. todo.Select(id => "https://www.youtube.com/watch?v=" + id)]);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && limited) { }
         Task[] pending; lock (seen) pending = work.ToArray();
         await Task.WhenAll(pending);
-        bool limited = Regex.IsMatch(r.Err, @"HTTP Error 429|Too Many Requests|confirm you.re not a bot", RegexOptions.IgnoreCase);
+        string err; lock (errs) err = errs.ToString();
         foreach (var id in todo)
         {
             lock (seen) if (seen.Contains(id)) continue;
-            var err = string.Join("\n", r.Err.Split('\n').Where(l => l.Contains(id)));
-            onResult(id, limited && err.Length == 0 ? new YtRateLimitException("batch: 429") : Classify("영상 정보를 가져오지 못했어요", err.Length > 0 ? err : r.Err));
+            var mine = string.Join("\n", err.Split('\n').Where(l => l.Contains(id)));
+            if (mine.Length > 0) onResult(id, Classify("영상 정보를 가져오지 못했어요", mine));
+            else if (limited) onResult(id, new YtNotReachedException());   // the run stopped before this one
+            else onResult(id, Classify("영상 정보를 가져오지 못했어요", err));
         }
     }
 

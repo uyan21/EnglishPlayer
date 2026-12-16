@@ -882,7 +882,7 @@ public partial class MainWindow : Window
     readonly HashSet<string> _capRunning = new();   // ids in a running batch (the rest of _capAhead waits for a batch slot)
     int _batches;
     CancellationTokenSource _batchCts = new();
-    const int BatchSize = 5, MaxBatches = 3;
+    const int BatchSize = 20, MaxBatches = 1;   // one polite lane: a single yt-dlp run reads 20 videos one after another
     int _batchLimit = MaxBatches, _batchOk;   // one batch at a time after YouTube pushed back, one more per 5 clean batches
     readonly Queue<DateTime> _noCapsAt = new();   // confirmed "no captions" lately: many in a row means YouTube is degrading answers
 
@@ -906,13 +906,13 @@ public partial class MainWindow : Window
     void Prefetch()
     {
         if (TransJobs.Shutdown || DateTime.UtcNow < TransJobs.BulkPauseUntil || _batches >= _batchLimit) return;
-        int ahead = Math.Max(10, TransJobs.MaxRunning * 2);
+        int ahead = Math.Max(BatchSize, TransJobs.MaxRunning * 2);
         // items already waiting first, then the next ones in the queue
         var want = _capAhead.Where(p => !_capRunning.Contains(p.Key) && !p.Value.Task.IsCompleted).Select(p => p.Key).ToList();
         foreach (var x in TransJobs.Entries.Where(x => x.Batch != null && (x.FetchCts != null || x.Queued)).OrderBy(x => x.Queued ? 1 : 0))
         {
             if (want.Count >= ahead) break;
-            if (_capAhead.ContainsKey(x.Id) || _ytId == x.Id) continue;
+            if (_capAhead.ContainsKey(x.Id) || _ytId == x.Id || x.Fetch == "자막 다시 확인") continue;   // that one is being read in full
             if (System.IO.File.Exists(System.IO.Path.Combine(Util.LocalData, "yt", x.Id, "fragments.json"))) continue;
             want.Add(x.Id);
         }
@@ -940,13 +940,19 @@ public partial class MainWindow : Window
             await Task.Yield();
             // public videos need no sign-in, and the light read is lighter without it; anything that fails here is fetched again in full (with the session)
             var got = new Dictionary<string, object>();
-            await YouTube.BatchCaptionsAsync(ids, null, (id, r) => { lock (got) got[id] = r; }, ct);
             static bool NoCaps(object r) => r is YtFetchException { Detail: YouTube.BatchNoCaps };
+            // each video is handed over as soon as its line is read (translation starts while the run goes on);
+            // "no caption tracks" answers wait for the end of the run, to tell YouTube stripping answers from a real absence
+            await YouTube.BatchCaptionsAsync(ids, null, (id, r) =>
+            {
+                lock (got) got[id] = r;
+                if (!NoCaps(r) && r is not YtNotReachedException) Dispatcher.BeginInvoke(() => tcs[id].TrySetResult(r));
+            }, ct);
             int bad = got.Values.Count(NoCaps);
-            if (bad >= 2)   // several "no captions" in one batch: YouTube is handing out stripped answers, not a real absence
+            if (bad >= 3 && bad * 4 >= got.Count)   // many "no captions" in one run: YouTube is handing out stripped answers, not a real absence
                 foreach (var k in got.Where(p => NoCaps(p.Value)).Select(p => p.Key).ToList()) got[k] = new YtRateLimitException($"batch: {bad}/{ids.Count} came back without caption tracks");
-            foreach (var (id, r) in got) tcs[id].TrySetResult(r);
-            string Mark(string id) => !got.TryGetValue(id, out var r) ? "-" : r is not Exception ? "ok" : NoCaps(r) ? "?" : r is YtRateLimitException ? "429" : "x";
+            foreach (var (id, r) in got) if (r is not YtNotReachedException) tcs[id].TrySetResult(r);   // not reached: stays pending for the next run
+            string Mark(string id) => !got.TryGetValue(id, out var r) ? "-" : r is not Exception ? "ok" : NoCaps(r) ? "?" : r is YtRateLimitException ? "429" : r is YtNotReachedException ? "." : "x";
             Log($"captions batch {ids.Count} in {sw.Elapsed.TotalSeconds:F1}s (lane {_batches}/{_batchLimit}): " + string.Join(" ", ids.Select(Mark)));
             if (got.Values.Any(r => r is YtRateLimitException)) { _batchLimit = 1; _batchOk = 0; }
             else if (got.Values.All(r => r is not Exception) && ++_batchOk >= 5 && _batchLimit < MaxBatches) { _batchLimit++; _batchOk = 0; }
@@ -955,7 +961,12 @@ public partial class MainWindow : Window
         catch (Exception ex) { Log("captions batch failed: " + ex.Message); foreach (var t in tcs.Values) t.TrySetResult(ex); }
         finally
         {
-            foreach (var (id, t) in tcs) { _capRunning.Remove(id); t.TrySetCanceled(); if (!t.Task.IsCompletedSuccessfully && _capAhead.GetValueOrDefault(id) == t) _capAhead.Remove(id); }
+            foreach (var (id, t) in tcs)
+            {
+                _capRunning.Remove(id);
+                if (ct.IsCancellationRequested) t.TrySetCanceled();   // [전부 취소]; otherwise unreached ones wait for the next run
+                if ((t.Task.IsCanceled || t.Task.IsFaulted) && _capAhead.GetValueOrDefault(id) == t) _capAhead.Remove(id);
+            }
             _batches--;
             Prefetch();
         }
