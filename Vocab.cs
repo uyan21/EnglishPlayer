@@ -17,6 +17,13 @@ public sealed class VocabCtx
     public string Title { get; set; } = "";
     public string Kind { get; set; } = "";   // youtube / local
     public double T { get; set; } = -1;
+    /// <summary>The line's number in the video (-1 = unknown).</summary>
+    public int Index { get; set; } = -1;
+    /// <summary>What the word meant in this line (문맥 뜻), "" = not known.</summary>
+    public string Sense { get; set; } = "";
+    /// <summary>The lines around it, for the 문맥 뜻 question only.</summary>
+    [JsonIgnore] public string Prev { get; set; } = "";
+    [JsonIgnore] public string Next { get; set; } = "";
 }
 
 /// <summary>A context line drawn with the looked-up word or phrase highlighted.</summary>
@@ -27,6 +34,8 @@ public sealed class VocabCtxRow
     public string Hit { get; } = "";
     public string After { get; } = "";
     public string Ko => C.Ko;
+    public string Sense => C.Sense.Length > 0 ? "이 장면: " + C.Sense : "";
+    public Visibility SenseVisible => C.Sense.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public Visibility KoVisible => C.Ko.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string Where => (C.Title.Length > 0 ? C.Title : C.Kind == "local" ? System.IO.Path.GetFileName(C.Source ?? "") : "") + (C.T >= 0 ? " · " + Util.Fmt(C.T) : "");
 
@@ -73,6 +82,7 @@ public sealed class VocabEntry : INotifyPropertyChanged
     {
         get
         {
+            if (Contexts.LastOrDefault(c => c.Sense.Length > 0) is { } sc) return sc.Sense;   // what it meant where it was looked up
             var m = Source == "AI" ? System.Text.RegularExpressions.Regex.Replace(Meaning, @"\s*\([^()]*\)\s*$", "") : Meaning;
             var parts = m.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             if (parts.Count == 1) parts = parts[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
@@ -83,6 +93,9 @@ public sealed class VocabEntry : INotifyPropertyChanged
     [JsonIgnore] public VocabCtxRow? Example => Ctx is { En.Length: > 0 } c ? new VocabCtxRow(c, Word) : null;
     [JsonIgnore] public bool HasExample => Ctx is { En.Length: > 0 };
 
+    /// <summary>"pass — 통행증 (이 장면)" for the latest line with a 문맥 뜻.</summary>
+    [JsonIgnore] public string SceneText => Contexts.LastOrDefault(c => c.Sense.Length > 0) is { } sc ? $"{Word} — {sc.Sense} (이 장면)" : "";
+    [JsonIgnore] public Visibility SceneVisible => SceneText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     [JsonIgnore] public double RowOpacity => Learned ? 0.45 : 1;
     [JsonIgnore] public VocabCtx? Ctx => Contexts.LastOrDefault();
     [JsonIgnore] public string Info => (Source == "AI" ? "AI 풀이 · " : "") + $"{Count}번 · {Last.ToLocalTime():yyyy-MM-dd}";
@@ -165,7 +178,9 @@ public static class VocabStore
             v.Meaning = meaning;
             v.Source = source;
             v.Last = now; v.Count++;
-            if (ctx is { En.Length: > 0 } && !v.Contexts.Any(c => c.En == ctx.En && c.VideoId == ctx.VideoId && c.Source == ctx.Source))
+            if (ctx is { En.Length: > 0, Sense.Length: > 0 } && v.Contexts.FirstOrDefault(c => c.En == ctx.En && c.VideoId == ctx.VideoId && c.Source == ctx.Source) is { } same)
+                same.Sense = ctx.Sense;
+            else if (ctx is { En.Length: > 0 } && !v.Contexts.Any(c => c.En == ctx.En && c.VideoId == ctx.VideoId && c.Source == ctx.Source))
             {
                 v.Contexts.Add(ctx);
                 if (v.Contexts.Count > 3) v.Contexts.RemoveAt(0);
@@ -176,6 +191,20 @@ public static class VocabStore
     }
     /// <summary>A word was looked up and saved (an open 단어장 reloads).</summary>
     public static event Action? Added;
+
+    /// <summary>The 문맥 뜻 arrived after the word was saved: keep it with that line.</summary>
+    public static void SetSense(string word, VocabCtx ctx, string sense)
+    {
+        bool hit = false;
+        lock (Gate)
+        {
+            var l = Load();
+            if (l.FirstOrDefault(x => string.Equals(x.Word, word.Trim(), StringComparison.OrdinalIgnoreCase)) is { } v
+                && v.Contexts.LastOrDefault(c => c.En == ctx.En && c.VideoId == ctx.VideoId && c.Source == ctx.Source) is { } c && c.Sense != sense)
+            { c.Sense = sense; Save(l); hit = true; }
+        }
+        if (hit) Added?.Invoke();
+    }
 
     public static void Remove(string word) => RemoveMany([word]);
     public static void RemoveMany(IReadOnlyCollection<string> words) { lock (Gate) { var l = Load(); if (l.RemoveAll(x => words.Contains(x.Word)) > 0) Save(l); } }

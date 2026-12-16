@@ -208,15 +208,24 @@ public static class Proc
         p.Start();
         // cancel / time-out kills the process tree right away, even while the prompt is still being written
         using var kill = cts.Token.Register(() => { try { p.Kill(true); } catch { } });
+        // the prompt goes in at once on its own thread: `claude -p` gives up when no input arrives within 3 s, and an
+        // async write waits in the thread pool queue, which is long when many translations run at once
+        Thread? writer = null;
+        if (stdin != null)
+        {
+            var sin = p.StandardInput;
+            writer = new Thread(() =>
+            {
+                try { sin.Write(stdin); sin.Close(); }
+                catch (IOException) { }               // the process exited without reading it all (its own error says why)
+                catch (ObjectDisposedException) { }
+            }) { IsBackground = true, Name = "stdin " + Path.GetFileName(exe) };
+            writer.Start();
+        }
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
         try
         {
-            if (stdin != null)
-            {
-                await p.StandardInput.WriteAsync(stdin.AsMemory(), cts.Token);
-                p.StandardInput.Close();
-            }
             await p.WaitForExitAsync(cts.Token);
             await Task.WhenAll(outDone.Task, errDone.Task).WaitAsync(TimeSpan.FromSeconds(5));
         }

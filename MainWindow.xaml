@@ -269,7 +269,11 @@
               </TextBlock>
             </DockPanel>
             <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
-              <TextBlock x:Name="DictBody" Foreground="{StaticResource Text}" FontSize="13" TextWrapping="Wrap" LineHeight="20"/>
+              <StackPanel>
+                <!-- 문맥 뜻: what the clicked word means in this line (filled in when it is known) -->
+                <TextBlock x:Name="DictCtx" Foreground="{StaticResource Text}" FontSize="13" TextWrapping="Wrap" LineHeight="20" Margin="0,0,0,6" Visibility="Collapsed"/>
+                <TextBlock x:Name="DictBody" Foreground="{StaticResource Text}" FontSize="13" TextWrapping="Wrap" LineHeight="20"/>
+              </StackPanel>
             </ScrollViewer>
           </DockPanel>
         </Border>

@@ -13,6 +13,8 @@ public sealed class TransJob
     public required VideoMeta Meta { get; init; }
     public required List<Fragment> Frags { get; init; }
     public required TranslationState State { get; init; }
+    /// <summary>Claude API spend on this job (US$, counted from each reply).</summary>
+    public double ApiUsd;
     public required string Backend { get; init; }
     public required ModelOption Model { get; init; }
     public CancellationTokenSource Cts { get; } = new();

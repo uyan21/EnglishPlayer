@@ -90,6 +90,7 @@ public partial class MainWindow : Window
         TransJobs.Runner = RunChunkAsync;
         TransJobs.SetMax(_settings.MaxConcurrent);
         TransJobs.Changed += () => Dispatcher.Invoke(() => { UpdateBgCount(); Feed(); });
+        ApiCost.Changed += OnApiCost;
 
         Loaded += (_, _) =>
         {
@@ -651,14 +652,14 @@ public partial class MainWindow : Window
         _jobCts = null;
     }
 
-    ILlmBackend? MakeBackend(string backend, ModelOption model, out string? problem)
+    ILlmBackend? MakeBackend(string backend, ModelOption model, out string? problem, bool structured = true)
     {
         problem = null;
         if (backend == "api")
         {
             var key = AppSettings.LoadApiKey();
             if (key == null) { problem = "API 키가 없어요"; return null; }
-            return new ClaudeApiBackend(model, key);
+            return new ClaudeApiBackend(model, key, structured);
         }
         return backend switch
         {
@@ -734,7 +735,8 @@ public partial class MainWindow : Window
             await job.Completion.Task;
             if (st.Complete)
             {
-                StatusOf(job, $"번역 완료 ({HeaderModel(st)}) · {Util.Fmt(_openClock.Elapsed.TotalSeconds)} 걸림");
+                StatusOf(job, $"번역 완료 ({HeaderModel(st)}) · {Util.Fmt(_openClock.Elapsed.TotalSeconds)} 걸림" + (job.ApiUsd > 0 ? $" · 이 영상 번역 {ApiCost.Usd(job.ApiUsd)}" : ""));
+                if (job.ApiUsd > 0) Log($"[{id}] API cost ${job.ApiUsd:0.0000}");
                 Log($"[{id}] all chunks done");
             }
             else if (st.FailedCount > 0)
@@ -833,6 +835,7 @@ public partial class MainWindow : Window
             });
             return;
         }
+        finally { if (llm is ClaudeApiBackend api) lock (job) job.ApiUsd += api.Total; }   // what this video's translation cost
         lock (st)
         {
             if (ct.IsCancellationRequested) return;
@@ -1935,6 +1938,7 @@ public partial class MainWindow : Window
 
     async Task FetchUsageForAsync(string be, bool force)
     {
+        if (be == "api") { if (be == _settings.Backend) ShowApiCost(); return; }
         if (!_settings.ShowsUsage && be == _settings.Backend) { ApplyUsage(be, null); return; }
         var u = await Engines.UsageAsync(be, force);
         ApplyUsage(be, u);
@@ -1943,12 +1947,35 @@ public partial class MainWindow : Window
     void ApplyUsage(string be, EngineUsage? u)
     {
         if (be != _settings.Backend) return;   // another engine is selected now
+        if (be == "api") { ShowApiCost(); return; }
         if (!_settings.ShowsUsage || u == null) { UsageText.Visibility = Visibility.Collapsed; return; }
         UsageText.Text = u.Text;
         UsageText.Foreground = u.MinLeft < 5 ? Brushes.IndianRed : u.MinLeft < 20 ? Brushes.Orange : (Brush)FindResource("Dim");
         UsageText.ToolTip = u.Text + (string.IsNullOrEmpty(u.Tip) ? "" : "\n" + u.Tip);
         UsageText.Visibility = Visibility.Visible;
     }
+
+    /// <summary>Claude API: "API 사용 $1.23 · 남음 약 $98.77", counted here from each reply (the key can't read the balance).</summary>
+    void ShowApiCost()
+    {
+        _costShown = DateTime.UtcNow;
+        if (_settings.Backend != "api" || ApiCost.Current() is not { } t) { if (_settings.Backend == "api") UsageText.Visibility = Visibility.Collapsed; return; }
+        UsageText.Text = ApiCost.Line(t, _settings.ApiCredit);
+        double left = _settings.ApiCredit is { } c ? c - t.Usd : double.MaxValue;
+        UsageText.Foreground = left < 1 ? Brushes.IndianRed : left < 5 ? Brushes.Orange : (Brush)FindResource("Dim");
+        UsageText.ToolTip = $"이 PC에서 API로 쓴 금액 (앱 계산, {t.Calls}번 호출{(t.Approx ? ", 값표에 없는 모델은 Sonnet 값으로 셈" : "")})\n정확한 잔액은 콘솔 기준이에요 (설정 > 콘솔에서 잔액 확인)";
+        UsageText.Visibility = Visibility.Visible;
+    }
+    DateTime _costShown;
+    bool _costPending;
+    /// <summary>Spend was added: refresh the line now, or once 5 s after the last refresh (background jobs call often).</summary>
+    void OnApiCost() => Dispatcher.BeginInvoke(async () =>
+    {
+        if (_costPending) return;
+        var wait = _costShown.AddSeconds(5) - DateTime.UtcNow;
+        if (wait > TimeSpan.Zero) { _costPending = true; await Task.Delay(wait); _costPending = false; }
+        ShowApiCost();
+    });
 
     /// <summary>Quota of every installed engine, fetched in parallel, so switching the model box shows the numbers at once.</summary>
     Task RefreshAllUsageAsync(bool force) =>
@@ -2100,6 +2127,7 @@ public partial class MainWindow : Window
         DictBox.Text = word;
         DictWord.Text = word; DictPhon.Text = ""; DictFreq.Text = ""; BDictAudio.Visibility = Visibility.Collapsed; _dictAudio = null;
         DictBody.Inlines.Clear();
+        _ctxCts?.Cancel(); _ctxCts = null; DictCtx.Inlines.Clear(); DictCtx.Visibility = Visibility.Collapsed; _dEntry = null;
         DictPanel.Visibility = Visibility.Visible;
         DictEntry? e;
         try { e = await NaverDict.LookUpBestAsync(word); }
@@ -2126,23 +2154,119 @@ public partial class MainWindow : Window
             DictBody.Inlines.Add(new System.Windows.Documents.Run("영영 풀이") { Foreground = OnBg, FontSize = 12 });
             DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
         }
-        else if (!restore) try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
-        _dictAudio = e.Audio; BDictAudio.Visibility = e.Audio != null ? Visibility.Visible : Visibility.Collapsed;
-        int k = 0;
-        foreach (var s in e.Senses)
+        // 문맥 뜻: kept from an earlier click, or read off the Korean subtitle — known before the word is saved
+        CtxMeaning? cm = null;
+        bool inLine = !e.EnEn && ctx is { En.Length: > 0 };
+        if (inLine)
         {
-            if (DictBody.Inlines.Count > 0) DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
-            if (s.Pos.Length > 0) DictBody.Inlines.Add(new System.Windows.Documents.Run(s.Pos + "  ") { Foreground = OnBg });
-            DictBody.Inlines.Add(new System.Windows.Documents.Run(string.Join("  ", s.Means.Select(m => $"{++k}. {m}"))));
+            cm = ContextSense.Cached(e.Word, ctx!);
+            if (cm == null && ContextSense.FromTranslation(e, ctx!.Ko) is { } h) { cm = h; ContextSense.Remember(e.Word, ctx, h); }
+            if (cm != null) ctx!.Sense = cm.Meaning;
         }
-        if (e.Example != null)
+        if (!e.EnEn && !restore) try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
+        _dictAudio = e.Audio; BDictAudio.Visibility = e.Audio != null ? Visibility.Visible : Visibility.Collapsed;
+        _dEntry = e; _dOthers = false;
+        bool ask = inLine && cm == null && CanAskContext();
+        ShowCtx(cm, ask);
+        RenderSenses(e, cm?.Sense ?? -1);
+        if (e.EnEn) AddAiButton(word, ctx, seq);
+        if (ask) _ = AskContextAsync(seq, e.Word, ctx!, e.Senses.SelectMany(x => x.Means).ToList(), e);
+    }
+
+    // ---------- 문맥 뜻 ----------
+    DictEntry? _dEntry;          // the entry on screen (for 다른 뜻 펼치기)
+    int _dSense = -1;            // its meaning that fits the line
+    bool _dOthers;               // 다른 뜻 shown
+    CancellationTokenSource? _ctxCts;
+
+    bool CanAskContext() => _settings.ContextAi && (ContextSense.Override != null || ExplainBackend() != null);
+
+    /// <summary>"이 문장에서: 통행증, 출입증 (명사)" and why, or "문맥 확인 중" while the AI is asked.</summary>
+    void ShowCtx(CtxMeaning? cm, bool pending)
+    {
+        DictCtx.Inlines.Clear();
+        if (cm == null && !pending) { DictCtx.Visibility = Visibility.Collapsed; return; }
+        DictCtx.Inlines.Add(new System.Windows.Documents.Run("이 문장에서  ") { Foreground = OnBg, FontSize = 12 });
+        if (cm == null) DictCtx.Inlines.Add(new System.Windows.Documents.Run("문맥 확인 중") { Foreground = DimBrush });
+        else
+        {
+            DictCtx.Inlines.Add(new System.Windows.Documents.Run(cm.Meaning) { Foreground = KoBrush, FontWeight = FontWeights.Bold, FontSize = 14 });
+            if (cm.Pos.Length > 0) DictCtx.Inlines.Add(new System.Windows.Documents.Run($"  ({cm.Pos})") { Foreground = DimBrush });
+            if (cm.Why.Length > 0)
+            {
+                DictCtx.Inlines.Add(new System.Windows.Documents.LineBreak());
+                DictCtx.Inlines.Add(new System.Windows.Documents.Run(cm.Why) { Foreground = DimBrush, FontSize = 12 });
+            }
+        }
+        DictCtx.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>The dictionary meanings: the one that fits the line first (lit), the rest under "다른 뜻"; all of them when none is known.</summary>
+    void RenderSenses(DictEntry e, int fit)
+    {
+        _dSense = fit;
+        var keep = DictBody.Inlines.FirstOrDefault() is System.Windows.Documents.Run { Text: "영영 풀이" };
+        DictBody.Inlines.Clear();
+        if (keep) { DictBody.Inlines.Add(new System.Windows.Documents.Run("영영 풀이") { Foreground = OnBg, FontSize = 12 }); DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); }
+        var flat = e.Senses.SelectMany(x => x.Means.Select(m => (x.Pos, m))).ToList();
+        void Line(IEnumerable<(string pos, string m, int n)> items)
+        {
+            foreach (var g in items.GroupBy(x => x.pos))
+            {
+                if (DictBody.Inlines.Count > 0 && DictBody.Inlines.LastInline is not System.Windows.Documents.LineBreak) DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+                if (g.Key.Length > 0) DictBody.Inlines.Add(new System.Windows.Documents.Run(g.Key + "  ") { Foreground = OnBg });
+                DictBody.Inlines.Add(new System.Windows.Documents.Run(string.Join("  ", g.Select(x => $"{x.n}. {x.m}"))));
+            }
+        }
+        var all = flat.Select((x, i) => (x.Pos, x.m, n: i + 1)).ToList();
+        if (fit >= 0 && fit < all.Count && all.Count > 1)
+        {
+            var (pos, m, n) = all[fit];
+            if (DictBody.Inlines.Count > 0 && DictBody.Inlines.LastInline is not System.Windows.Documents.LineBreak) DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+            if (pos.Length > 0) DictBody.Inlines.Add(new System.Windows.Documents.Run(pos + "  ") { Foreground = OnBg });
+            DictBody.Inlines.Add(new System.Windows.Documents.Run($"{n}. {m}") { Background = new SolidColorBrush(Color.FromRgb(0x3A, 0x33, 0x18)), Foreground = KoBrush });
+            DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+            var more = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(_dOthers ? "다른 뜻 접기 ▴" : $"다른 뜻 {all.Count - 1}개 ▾"))
+                { Foreground = DimBrush, TextDecorations = null, Cursor = Cursors.Hand, FontSize = 12 };
+            more.Click += (_, _) => { _dOthers = !_dOthers; if (_dEntry is { } d) RenderSenses(d, _dSense); };
+            DictBody.Inlines.Add(more);
+            if (_dOthers) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); Line(all.Where((_, i) => i != fit)); }
+        }
+        else Line(all);
+        if (e.Example != null && (fit < 0 || _dOthers))
         {
             DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
             DictBody.Inlines.Add(new System.Windows.Documents.Run(e.Example) { FontFamily = new FontFamily("Arial"), FontStyle = FontStyles.Italic, Foreground = DimBrush });
             if (e.ExampleKo != null) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run(e.ExampleKo) { Foreground = KoBrush }); }
         }
-        if (e.EnEn) AddAiButton(word, ctx, seq);
     }
+
+    /// <summary>
+    /// The AI's 문맥 뜻 for a word whose meaning the Korean subtitle doesn't show. Waits a moment first (a quick next click
+    /// asks for that word instead), and a newer click cancels the question. The answer is kept: a second click never asks again.
+    /// </summary>
+    async Task AskContextAsync(int seq, string word, VocabCtx ctx, List<string> means, DictEntry? e)
+    {
+        _ctxCts?.Cancel();
+        var cts = _ctxCts = new CancellationTokenSource();
+        CtxMeaning? cm = null;
+        try
+        {
+            await Task.Delay(ContextDebounceMs, cts.Token);
+            if (seq != _dictSeq) return;
+            var be = ContextSense.Override == null ? ExplainBackend() : null;
+            var sw = Stopwatch.StartNew();
+            cm = await ContextSense.AskAsync(be, word, ctx, means, cts.Token);
+            if (cm != null) Log($"문맥 뜻 \"{word}\" in {sw.Elapsed.TotalSeconds:F1}s{(be != null ? " (" + be.Name + ")" : "")}{(be is ClaudeApiBackend a ? $" ${a.Total:0.0000}" : "")}");
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) { Log("문맥 뜻: " + ex.Message); }
+        if (cm != null) try { VocabStore.SetSense(word, ctx, cm.Meaning); } catch (Exception ex) { Log("vocab: " + ex.Message); }
+        if (seq != _dictSeq || cts.IsCancellationRequested) return;
+        ShowCtx(cm, false);
+        if (e != null && cm != null) RenderSenses(e, cm.Sense);
+    }
+    internal static int ContextDebounceMs = 250;
 
     void DictAudio_Click(object s, RoutedEventArgs e)
     {
@@ -2163,7 +2287,7 @@ public partial class MainWindow : Window
         if (Engines.Usable("agy")) return MakeBackend("agy", AppSettings.AgyModels.FirstOrDefault(m => m.Key.EndsWith("-low")) ?? AppSettings.AgyModels[0], out p);
         var be = _settings.Backend;
         if (!Engines.Usable(be)) return null;
-        return MakeBackend(be, be == "api" ? AppSettings.Models[0] : AppSettings.ModelsFor(be)[0], out p);
+        return MakeBackend(be, be == "api" ? AppSettings.Models[0] : AppSettings.ModelsFor(be)[0], out p, structured: false);
     }
 
     /// <summary>
@@ -2179,6 +2303,11 @@ public partial class MainWindow : Window
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var shown = words.Count > 1 ? words.Where(w => !NaverDict.IsFiller(w)).Take(8).ToList() : [];
         var parts = new List<(string w, string mean)>();
+        // a dragged phrase in a line: its 문맥 뜻 too (kept, or asked once the words' meanings are in)
+        bool inLine = note == null && save && ctx is { En.Length: > 0 } && words.Count > 0 && (text.Trim().Contains(' ') || WordFreq.Rank(text) != int.MaxValue);
+        CtxMeaning? pcm = inLine ? ContextSense.Cached(text, ctx!) : null;
+        bool ask = inLine && pcm == null && CanAskContext();
+        if (inLine) ShowCtx(pcm, ask);
         if (shown.Count > 0)
         {
             var found = await Task.WhenAll(shown.Select(async w =>
@@ -2210,6 +2339,7 @@ public partial class MainWindow : Window
             }
         }
         else if (note == null) DictBody.Inlines.Add(new System.Windows.Documents.Run("사전에 없는 말이에요") { Foreground = DimBrush });
+        if (ask && seq == _dictSeq) _ = AskContextAsync(seq, text, ctx!, parts.Select(x => $"{x.w}: {x.mean}").ToList(), null);
         // [AI 풀이]: a phrase, or a single word that is English (not a typo or a name)
         bool worth = text.Trim().Contains(' ') || WordFreq.Rank(text) != int.MaxValue;
         if (!worth) return;
@@ -2257,7 +2387,7 @@ public partial class MainWindow : Window
             }
             var sw = Stopwatch.StartNew();
             x = await Explainer.ExplainAsync(be, phrase, ctx?.En, CancellationToken.None);
-            Log($"AI 풀이 \"{phrase}\" in {sw.Elapsed.TotalSeconds:F1}s{(be != null ? " (" + be.Name + ")" : "")}");
+            Log($"AI 풀이 \"{phrase}\" in {sw.Elapsed.TotalSeconds:F1}s{(be != null ? " (" + be.Name + ")" : "")}{(be is ClaudeApiBackend a ? $" ${a.Total:0.0000}" : "")}");
         }
         catch (Exception ex) { Log("AI 풀이: " + ex.Message); }
         if (seq != _dictSeq) return;
@@ -2278,11 +2408,16 @@ public partial class MainWindow : Window
     }
 
     // ---------- 단어장 ----------
-    VocabCtx CtxFor(Cue c) => new()
+    VocabCtx CtxFor(Cue c)
     {
-        En = c.En, Ko = c.Pending ? "" : c.Ko, T = c.S,
-        VideoId = _ytId, Source = _hist?.Source, Title = _hist?.Title ?? "", Kind = _hist?.Kind ?? (_ytId != null ? "youtube" : "local"),
-    };
+        int i = _cues.IndexOf(c);
+        return new()
+        {
+            En = c.En, Ko = c.Pending ? "" : c.Ko, T = c.S, Index = i,
+            Prev = i > 0 ? _cues[i - 1].En : "", Next = i >= 0 && i + 1 < _cues.Count ? _cues[i + 1].En : "",
+            VideoId = _ytId, Source = _hist?.Source, Title = _hist?.Title ?? "", Kind = _hist?.Kind ?? (_ytId != null ? "youtube" : "local"),
+        };
+    }
     /// <summary>
     /// Bottom buttons: a fixed grid that fills the width (left block 3 columns, right block 2). Labels that change
     /// (느리게 0.75×, the repeat modes, bold when on) never move or resize a button: for each density step the widest
@@ -2552,6 +2687,7 @@ public partial class MainWindow : Window
 
     void Window_Closing(object? s, CancelEventArgs e)
     {
+        ApiCost.Changed -= OnApiCost;
         SaveHistory(force: true);
         CancelJob();
         TransJobs.CancelAll();   // partial chunks are already cached; reopening resumes from the first missing one

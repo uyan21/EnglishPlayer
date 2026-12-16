@@ -83,7 +83,7 @@ public static class SubtitleTranslator
         // ask again only for the rest (with the new cues as context), instead of redoing the whole range.
         // A range that still fails after one retry is split in halves (down to MinSplit fragments).
         var acc = new List<CueRec>();
-        int cur = a, failures = 0;
+        int cur = a, failures = 0, noInput = 0;
         Exception? last = null;
         var sound = SoundOnly(frags);
         while (cur < b)
@@ -123,6 +123,13 @@ public static class SubtitleTranslator
                 catch (TimeoutException) { throw; }
                 // the caller backs off / asks for a login; these aren't bad replies
                 catch (Exception ex) when (ClaudeAuth.LooksLikeRateLimit(ex.Message) || ClaudeAuth.LooksLikeAuthError(ex.Message)) { throw; }
+                // the CLI missed the prompt: ask again shortly, without counting it as a failed reply
+                catch (Exception ex) when (ClaudeAuth.LooksLikeNoInput(ex.Message) && noInput < 3)
+                {
+                    noInput++; budget.Calls--;
+                    log?.Invoke($"  no input reached the CLI, retry {noInput}/3");
+                    await Task.Delay(500 * noInput, ct);
+                }
                 catch (Exception ex) { failures++; last = ex; log?.Invoke("  error: " + ex.Message); }
             }
             if (split)

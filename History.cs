@@ -135,6 +135,10 @@ public static class ClaudeAuth
         || msg.Contains("401") || msg.Contains("not logged in", StringComparison.OrdinalIgnoreCase)
         || msg.Contains("OAuth", StringComparison.OrdinalIgnoreCase) || msg.Contains("not signed in", StringComparison.OrdinalIgnoreCase) || msg.Contains("not authenticated", StringComparison.OrdinalIgnoreCase) || msg.Contains("authentication", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>`claude -p` started but saw no prompt within its 3 s wait: a one-off, worth a quick retry (not a rate limit, not a bad reply).</summary>
+    public static bool LooksLikeNoInput(string msg) =>
+        msg.Contains("no stdin data received", StringComparison.OrdinalIgnoreCase) || msg.Contains("Input must be provided", StringComparison.OrdinalIgnoreCase);
+
     public static bool LooksLikeRateLimit(string msg) =>
         msg.Contains("429") || msg.Contains("rate limit", StringComparison.OrdinalIgnoreCase) || msg.Contains("rate_limit", StringComparison.OrdinalIgnoreCase)
         || msg.Contains("overloaded", StringComparison.OrdinalIgnoreCase) || msg.Contains("usage limit", StringComparison.OrdinalIgnoreCase)

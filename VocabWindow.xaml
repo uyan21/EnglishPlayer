@@ -100,6 +100,7 @@
                 </TextBlock>
               </DockPanel>
               <TextBlock Text="{Binding Meaning}" Foreground="{StaticResource Text}" FontSize="13" Margin="0,3,0,0" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding SceneText}" Visibility="{Binding SceneVisible}" Foreground="{StaticResource Ko}" FontSize="13" Margin="0,2,0,0" TextWrapping="Wrap"/>
               <ItemsControl ItemsSource="{Binding CtxRows}" Margin="0,2,0,0">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
@@ -115,6 +116,7 @@
                           <Run Text="{Binding Before, Mode=OneWay}"/><Run Text="{Binding Hit, Mode=OneWay}" Foreground="{StaticResource Ko}" FontWeight="Bold"/><Run Text="{Binding After, Mode=OneWay}"/>
                         </TextBlock>
                         <TextBlock Text="{Binding Ko}" Visibility="{Binding KoVisible}" Foreground="{StaticResource Dim}" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Sense}" Visibility="{Binding SenseVisible}" Foreground="{StaticResource Ko}" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap"/>
                         <TextBlock Foreground="{StaticResource Acc}" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap" Opacity="0.85">
                           <Run FontFamily="Segoe MDL2 Assets" Text="&#xE768;"/><Run Text=" "/><Run Text="{Binding Where, Mode=OneWay}"/>
                         </TextBlock>

@@ -128,22 +128,22 @@
         "tip": "미국식 발음(r, t)에 귀 익히기",
         "videos": [
           {
-            "id": "G2xWg2ckKHI",
-            "duration": 213,
-            "channel": "Easy Languages",
-            "title": "Easy English 8 - What are you doing today?"
-          },
-          {
-            "id": "9j9nei1ECv0",
-            "duration": 275,
-            "channel": "Easy Languages",
-            "title": "Easy English 9 - Dating"
-          },
-          {
             "id": "AmlF6xq2SaQ",
             "duration": 176,
             "channel": "Easy Languages",
             "title": "Easy English 11 - What do you like about New York?"
+          },
+          {
+            "id": "3jWR4gt0c3M",
+            "duration": 287,
+            "channel": "Easy Languages",
+            "title": "Easy English 12 - Thanksgiving"
+          },
+          {
+            "id": "je6UodDvXwA",
+            "duration": 228,
+            "channel": "Easy Languages",
+            "title": "Easy English 17 - Minnesota"
           },
           {
             "id": "hCeMliPzG6A",
@@ -156,6 +156,24 @@
             "duration": 237,
             "channel": "Easy Languages",
             "title": "Easy English 22 - What's your favorite season?"
+          },
+          {
+            "id": "YcwXq5sK5LM",
+            "duration": 404,
+            "channel": "Easy Languages",
+            "title": "Easy English 23 - Do you think you're smart?"
+          },
+          {
+            "id": "iO4lwmO5EMY",
+            "duration": 378,
+            "channel": "Easy Languages",
+            "title": "Easy English 24 - Trick Questions"
+          },
+          {
+            "id": "Ue9a29y8AsY",
+            "duration": 281,
+            "channel": "Easy Languages",
+            "title": "Easy English 25 - Forming questions"
           },
           {
             "id": "kf0yY5ZBz6A",
@@ -180,6 +198,12 @@
             "duration": 306,
             "channel": "Easy Languages",
             "title": "Easy English 32 - Travel destinations"
+          },
+          {
+            "id": "Zg2_361CgzE",
+            "duration": 766,
+            "channel": "Ariannita la Gringa",
+            "title": "Asking people \"What do you do for a living?\" in USA"
           }
         ]
       }

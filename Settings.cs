@@ -120,6 +120,10 @@ public sealed class AppSettings
     /// <summary>느리게: index into 1×, 0.75×, 0.5×, 0.25×.</summary>
     public int RateIdx { get; set; }
     /// <summary>Dictionary panel left open, with its word (reopened at start without saving to the 단어장).</summary>
+    /// <summary>단어 클릭 시 문맥 뜻 (AI): off = only the dictionary-vs-subtitle match, never a call.</summary>
+    public bool ContextAi { get; set; } = true;
+    /// <summary>Claude API credit when the count started (US$), for "남음 약 $x"; null = not given.</summary>
+    public double? ApiCredit { get; set; }
     public bool DictOpen { get; set; }
     public string DictWord { get; set; } = "";
     /// <summary>단어장 print sheet and 옮겨 적기 options, remembered.</summary>

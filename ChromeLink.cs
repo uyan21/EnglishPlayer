@@ -29,9 +29,11 @@ public static class ChromeLink
     }
 
     /// <summary>youtube.com in Chrome (default browser if Chrome isn't installed).</summary>
-    public static void OpenYouTube()
+    public static void OpenYouTube() => Open("https://www.youtube.com/");
+
+    /// <summary>A page in Chrome (default browser if Chrome isn't installed).</summary>
+    public static void Open(string url)
     {
-        const string url = "https://www.youtube.com/";
         try
         {
             if (FindChrome() is { } chrome) { Process.Start(new ProcessStartInfo(chrome, url) { UseShellExecute = true }); return; }

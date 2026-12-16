@@ -243,7 +243,8 @@ public sealed class GrokBackend(ModelOption model) : CliBackend(model)
 }
 
 /// <summary>Claude Messages API via the official C# SDK, with an API key the user entered.</summary>
-public sealed class ClaudeApiBackend(ModelOption model, string apiKey) : ILlmBackend
+/// <param name="structured">false = a plain reply (AI 풀이, 문맥 뜻), true = the translation's cue list.</param>
+public sealed class ClaudeApiBackend(ModelOption model, string apiKey, bool structured = true) : ILlmBackend
 {
     public string Name => $"API · {model.Short}";
     public int ChunkSize => 250;
@@ -269,6 +270,11 @@ public sealed class ClaudeApiBackend(ModelOption model, string apiKey) : ILlmBac
         ["additionalProperties"] = JsonSerializer.SerializeToElement(false),
     };
 
+    /// <summary>US$ of the last reply.</summary>
+    public double LastCost { get; private set; }
+    /// <summary>US$ of every reply of this backend object.</summary>
+    public double Total { get; private set; }
+
     public async Task<LlmReply> CompleteAsync(string system, string user, CancellationToken ct)
     {
         var client = new AnthropicClient { ApiKey = apiKey };
@@ -280,14 +286,13 @@ public sealed class ClaudeApiBackend(ModelOption model, string apiKey) : ILlmBac
             Model = model.ApiId,
             MaxTokens = 16000,
             System = system,
-            OutputConfig = new BetaOutputConfig
-            {
-                Effort = Effort.Medium,
-                Format = new BetaJsonOutputFormat { Schema = Schema },
-            },
+            OutputConfig = structured
+                ? new BetaOutputConfig { Effort = Effort.Medium, Format = new BetaJsonOutputFormat { Schema = Schema } }
+                : new BetaOutputConfig { Effort = Effort.Low },
             Messages = [new BetaUserMessageParam { Content = user }],
         };
-        if (model.Key != "haiku")   // server-side refusal fallback (not offered for Haiku)
+        if (!structured) p = p with { MaxTokens = 1000 };
+        if (structured && model.Key != "haiku")   // server-side refusal fallback (not offered for Haiku)
         {
             p = p with { Betas = ["server-side-fallback-2026-07-01"], Fallbacks = new Default() };
         }
@@ -302,7 +307,15 @@ public sealed class ClaudeApiBackend(ModelOption model, string apiKey) : ILlmBac
         if (msg.StopReason == "max_tokens") throw new MaxTokensException();
         var text = string.Concat(msg.Content.Select(b => b.Value).OfType<BetaTextBlock>().Select(t => t.Text));
         var u = msg.Usage;
-        return new LlmReply(text, $"in {u.InputTokens}, out {u.OutputTokens}");
+        // what this call cost (counted here: an ordinary key can't read the balance)
+        long w1h = u.CacheCreation?.Ephemeral1hInputTokens ?? 0, wAll = u.CacheCreationInputTokens ?? 0, rd = u.CacheReadInputTokens ?? 0;
+        string used = model.ApiId;
+        try { var raw = msg.Model.Raw().ToString(); if (!string.IsNullOrWhiteSpace(raw)) used = raw.Trim('"'); } catch { }
+        var (usd, approx) = ApiCost.Of(used, u.InputTokens, Math.Max(0, wAll - w1h), w1h, rd, u.OutputTokens);
+        ApiCost.Add(ApiCost.Fingerprint(apiKey), usd, approx);
+        LastCost = usd; Total += usd;
+        return new LlmReply(text, $"in {u.InputTokens}, out {u.OutputTokens}" + (wAll + rd > 0 ? $", cache w{wAll} r{rd}" : "") +
+                                  $", {(approx ? "약 " : "")}${usd:0.0000}{(used != model.ApiId ? " (" + used + ")" : "")}");
     }
 }
 

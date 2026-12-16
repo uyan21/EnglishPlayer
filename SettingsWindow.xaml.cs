@@ -21,6 +21,9 @@ public partial class SettingsWindow : Window
         ConcBox.SelectedItem = Math.Clamp(s.MaxConcurrent, 1, 16);
         UpdChk.IsChecked = s.CheckUpdates;
         ScrollChk.IsChecked = s.AutoScroll;
+        CtxChk.IsChecked = s.ContextAi;
+        CreditBox.Text = s.ApiCredit is { } cr ? cr.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "";
+        ShowSpent();
         SkipChk.IsChecked = s.SkipSilence;
         bool saved = AppSettings.HasSavedKey;
         bool usable = AppSettings.LoadApiKey() != null;
@@ -128,6 +131,24 @@ public partial class SettingsWindow : Window
         BCheckLogin.IsEnabled = true;
     }
 
+    /// <summary>"사용한 금액 $x.xx (앱 계산)" for the saved key.</summary>
+    void ShowSpent()
+    {
+        var t = ApiCost.Current();
+        SpentText.Text = t == null ? "사용한 금액 — (API 키 없음)" : $"사용한 금액 {(t.Approx ? "약 " : "")}{ApiCost.Usd(t.Usd)} (앱 계산)";
+        BCostReset.IsEnabled = t is { Usd: > 0 };
+    }
+
+    void CostReset_Click(object s, RoutedEventArgs e)
+    {
+        if (AppSettings.LoadApiKey() is not { } k) return;
+        if (MessageBox.Show(this, "사용한 금액을 0부터 다시 셀까요?\n콘솔에서 크레딧을 확인한 직후에 시작 크레딧과 함께 맞춰 두면 좋아요.", "API 사용 금액", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        ApiCost.Reset(ApiCost.Fingerprint(k));
+        ShowSpent();
+    }
+
+    void Billing_Click(object s, RoutedEventArgs e) => ChromeLink.Open("https://platform.claude.com/spending/billing");
+
     void ApiKey_Click(object s, RoutedEventArgs e)
     {
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://platform.claude.com/settings/keys") { UseShellExecute = true }); } catch { }
@@ -217,6 +238,8 @@ public partial class SettingsWindow : Window
         if (ModelBox.SelectedItem is ModelOption m) fresh.CurrentModelKey = m.Key;
         fresh.CheckUpdates = UpdChk.IsChecked == true;
         fresh.AutoScroll = ScrollChk.IsChecked == true;
+        fresh.ContextAi = CtxChk.IsChecked == true;
+        fresh.ApiCredit = double.TryParse(CreditBox.Text.Trim().TrimStart('$'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var credit) && credit > 0 ? credit : null;
         fresh.SkipSilence = SkipChk.IsChecked == true;
         if (ConcBox.SelectedItem is int n) fresh.MaxConcurrent = n;
         fresh.Save();
