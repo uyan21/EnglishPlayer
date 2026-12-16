@@ -19,7 +19,9 @@ public partial class MainWindow : Window
     List<Cue> _cues = new();
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
     int _cur = -1, _target = -1;
-    bool _loop, _stopEach, _showEn = true, _showKo = true, _dragging, _slow;
+    bool _loop, _stopEach, _showEn = true, _showKo = true, _dragging;
+    static readonly double[] Rates = [1.0, 0.75, 0.5, 0.25];
+    int _rateIdx;   // index into Rates; S / the button steps 1 → 0.75 → 0.5 → 0.25 → 1
 
     IMediaBackend? _media;
     readonly LocalBackend _local;
@@ -172,7 +174,7 @@ public partial class MainWindow : Window
         if (TransJobs.Find(_ytId) is { } cur) cur.Attached = false;   // keeps translating in the background
         _ytId = null; _meta = null; _frags = null; _state = null; _firstReported = false;
         UpdateBgCount();
-        if (_slow) { _slow = false; SetOn(BSlow, false); }
+        if (_rateIdx != 0) SetRateIdx(0);
     }
 
     void UseLocalSurface()
@@ -1050,7 +1052,15 @@ public partial class MainWindow : Window
         if (_loop && _target < 0 && _cues.Count > 0) _target = Math.Max(0, Ref());
     }
     void Stop_Click(object s, RoutedEventArgs e) { _stopEach = !_stopEach; SetOn(BStop, _stopEach); }
-    void Slow_Click(object s, RoutedEventArgs e) { _slow = !_slow; _media?.SetRate(_slow ? 0.75 : 1.0); SetOn(BSlow, _slow); }
+    void Slow_Click(object s, RoutedEventArgs e) => SetRateIdx((_rateIdx + 1) % Rates.Length);
+    void SetRateIdx(int i)
+    {
+        _rateIdx = i;
+        double r = Rates[i];
+        _media?.SetRate(r);
+        SlowText.Text = i == 0 ? "느리게" : $"느리게 {r:0.##}×";
+        SetOn(BSlow, i != 0);
+    }
     void En_Click(object s, RoutedEventArgs e) { _showEn = !_showEn; SetOn(BEn, _showEn); }
     void Ko_Click(object s, RoutedEventArgs e)
     {
