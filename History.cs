@@ -173,7 +173,11 @@ public static class ClaudeAuth
         try
         {
             if (backend == "agy")
-                return AgyBackend.FindAgy() == null ? (State.NotInstalled, "") : (State.Unknown, "설치됨");
+            {
+                if (AgyBackend.FindAgy() == null) return (State.NotInstalled, "");
+                var (inOk, outOk) = await Engines.AgySignInAsync();   // its quota answers only when signed in
+                return inOk ? (State.LoggedIn, "") : outOk ? (State.LoggedOut, "") : (State.Unknown, "확인 실패");
+            }
             if (backend == "grok")
             {
                 var grok = GrokBackend.FindGrok();

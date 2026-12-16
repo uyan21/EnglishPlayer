@@ -41,12 +41,25 @@ public partial class SettingsWindow : Window
     /// <summary>Remaining quota next to each engine's radio button.</summary>
     async Task ShowUsages()
     {
+        var shown = new List<(RadioButton rb, string name, EngineUsage u)>();
+        void Draw((RadioButton rb, string name, EngineUsage u) x)
+        {
+            x.rb.Content = new TextBlock { Text = $"{x.name}  ·  {x.u.Full(DateTimeOffset.Now)}", TextWrapping = TextWrapping.Wrap };
+            x.rb.ToolTip = x.u.Tip;
+        }
         foreach (var (be, rb, name) in new[] { ("cli", RCli, "Claude Code (구독)"), ("agy", RAgy, "Antigravity (Google 구독)"), ("codex", RCodex, "Codex (ChatGPT 구독)"), ("grok", RGrok, "Grok (xAI 구독)") })
         {
             if (!Engines.Installed(be)) continue;
             var u = await Engines.UsageAsync(be);
-            if (u != null) rb.Content = $"{name}  ·  {u.Text.Substring(u.Text.IndexOf(' ') + 1)}";
+            if (u == null) continue;
+            shown.Add((rb, name, u)); Draw(shown[^1]);
         }
+        if (shown.Count == 0 || !IsVisible) return;
+        // the countdowns go down each minute while 설정 is open (from these answers, no new run)
+        var tick = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        tick.Tick += (_, _) => shown.ForEach(Draw);
+        tick.Start();
+        Closed += (_, _) => tick.Stop();
     }
 
     bool _loading = true;
@@ -97,9 +110,9 @@ public partial class SettingsWindow : Window
         status.Text = st switch
         {
             ClaudeAuth.State.LoggedIn => "로그인됨",
-            ClaudeAuth.State.LoggedOut => "로그인 안 됨",
+            ClaudeAuth.State.LoggedOut => "설치됨 (로그인 필요)",
             ClaudeAuth.State.NotInstalled => "설치 안 됨",
-            _ => be == "agy" ? "설치됨" : "확인 실패",   // Antigravity has no free status command
+            _ => "설치됨 (확인 실패)",
         };
     }
 

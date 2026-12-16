@@ -4,7 +4,33 @@ using System.Text.Json.Nodes;
 namespace EnglishPlayer;
 
 /// <summary>Remaining quota of one engine: short text, the smallest remaining %, tooltip with reset times.</summary>
-public sealed record EngineUsage(string Text, int MinLeft, string? Tip);
+/// <summary>One quota window: "주간 87%", and when it starts over (null = the engine didn't say).</summary>
+public sealed record UsageWindow(string Name, int Left, DateTimeOffset? Reset);
+
+/// <summary>An engine's remaining quota. The countdowns are worked out from the reset times whenever the text is drawn
+/// (each minute), never by running the CLI again.</summary>
+public sealed record EngineUsage(string Engine, IReadOnlyList<UsageWindow> Windows)
+{
+    public int MinLeft => Windows.Count == 0 ? 100 : Windows.Min(w => w.Left);
+
+    /// <summary>"2h10m", "35m", "3일 5h", "5일" — compact, for the top line.</summary>
+    public static string Short(TimeSpan d) => d.TotalMinutes < 1 ? "곧" : d.TotalHours < 1 ? $"{(int)d.TotalMinutes}m"
+        : d.TotalDays < 1 ? $"{(int)d.TotalHours}h{(d.Minutes > 0 ? d.Minutes + "m" : "")}" : d.TotalDays < 3 && d.Hours > 0 ? $"{(int)d.TotalDays}일 {d.Hours}h" : $"{(int)d.TotalDays}일";
+    /// <summary>"2시간 10분", "35분", "3일 5시간".</summary>
+    public static string Long(TimeSpan d) => d.TotalMinutes < 1 ? "곧" : d.TotalHours < 1 ? $"{(int)d.TotalMinutes}분"
+        : d.TotalDays < 1 ? $"{(int)d.TotalHours}시간{(d.Minutes > 0 ? $" {d.Minutes}분" : "")}" : $"{(int)d.TotalDays}일{(d.Hours > 0 ? $" {d.Hours}시간" : "")}";
+    static string When(DateTimeOffset r) { var l = r.ToLocalTime(); return $"{l.Month}/{l.Day} ({"일월화수목금토"[(int)l.DayOfWeek]}) {l:HH:mm}"; }
+
+    /// <summary>Top line: "Claude 세션 12% (2h10m) · 주간 87% (3일) 남음".</summary>
+    public string Text => Compact(DateTimeOffset.Now);
+    public string Compact(DateTimeOffset now) =>
+        $"{Engine} " + string.Join(" · ", Windows.Select(w => $"{w.Name} {w.Left}%".Trim() + (w.Reset is { } r && r > now ? $" ({Short(r - now)})" : ""))) + " 남음";
+    /// <summary>설정: "세션 12% 남음 · 2시간 10분 후 초기화 / 주간 87% 남음 · 3일 5시간 후 초기화".</summary>
+    public string Full(DateTimeOffset now) =>
+        string.Join(" / ", Windows.Select(w => $"{w.Name} {w.Left}% 남음".Trim() + (w.Reset is { } r && r > now ? $" · {Long(r - now)} 후 초기화" : "")));
+    /// <summary>Tooltip: each window's reset as a date ("주간 초기화 12/19 (금) 15:00").</summary>
+    public string? Tip => Windows.Any(w => w.Reset != null) ? string.Join("\n", Windows.Where(w => w.Reset != null).Select(w => $"{w.Name} 초기화 {When(w.Reset!.Value)}".Trim())) : null;
+}
 
 /// <summary>Which engines are installed and logged in, and what quota they have left (zero-cost sources only).</summary>
 public static class Engines
@@ -68,7 +94,7 @@ public static class Engines
         EngineUsage? u = null;
         try
         {
-            u = be switch { "cli" => await ClaudeUsageAsync(), "agy" => (await FetchAgyAsync()).u, "codex" => await FetchCodexAsync(), "grok" => await FetchGrokAsync(), _ => null };
+            u = be switch { "cli" => await ClaudeUsageAsync(), "agy" => await AgyUsageAsync(), "codex" => await FetchCodexAsync(), "grok" => await FetchGrokAsync(), _ => null };
         }
         catch { }
         finally { UsageRuns.Remove(be); }
@@ -79,12 +105,18 @@ public static class Engines
 
     static string Color(int left) => left.ToString();
 
+    static async Task<EngineUsage?> AgyUsageAsync()
+    {
+        var (u, signedOut) = await FetchAgyAsync();
+        _agySignedOut = signedOut;
+        return u;
+    }
+
     static async Task<EngineUsage?> ClaudeUsageAsync()
     {
         var u = await UsageInfo.FetchAsync();
         if (u == null) return null;
-        var tip = string.Join("\n", new[] { u.SessionReset != null ? "세션 초기화 " + u.SessionReset : null, u.WeekReset != null ? "주간 초기화 " + u.WeekReset : null }.Where(x => x != null));
-        return new EngineUsage($"Claude 세션 {u.SessionLeft}% · 주간 {u.WeekLeft}% 남음", Math.Min(u.SessionLeft, u.WeekLeft), tip.Length > 0 ? tip : null);
+        return new EngineUsage("Claude", [new("세션", u.SessionLeft, UsageInfo.ResetAt(u.SessionReset, DateTimeOffset.Now)), new("주간", u.WeekLeft, UsageInfo.ResetAt(u.WeekReset, DateTimeOffset.Now))]);
     }
 
     static string WindowName(double mins) => mins switch
@@ -95,6 +127,14 @@ public static class Engines
         >= 1440 => $"{mins / 1440:0}일",
         _ => $"{mins / 60:0}시간",
     };
+
+    /// <summary>Antigravity's sign-in, read from `agy usage --json` (it has no status command): quota back = signed in.</summary>
+    public static async Task<(bool signedIn, bool signedOut)> AgySignInAsync()
+    {
+        var u = await UsageAsync("agy");   // shares the run 설정 starts for the quota line
+        return (u != null && !_agySignedOut, _agySignedOut);
+    }
+    static bool _agySignedOut;
 
     /// <summary>`agy usage --json` (free). hardFail = the CLI answered but said it isn't signed in.</summary>
     static async Task<(EngineUsage? u, bool hardFail)> FetchAgyAsync()
@@ -110,19 +150,18 @@ public static class Engines
             var t = (j["error"]?.ToString() ?? r.Out + r.Err);
             return (null, ClaudeAuth.LooksLikeAuthError(t) || t.Contains("login", StringComparison.OrdinalIgnoreCase) || t.Contains("sign in", StringComparison.OrdinalIgnoreCase));
         }
-        var parts = new List<string>(); var tips = new List<string>(); int min = 100;
+        var wins = new List<UsageWindow>(); int min = 100;
         foreach (var g in j["command"]?["data"]?["groups"]?.AsArray() ?? [])
             foreach (var b in g?["buckets"]?.AsArray() ?? [])
             {
                 if (b?["remaining_fraction"] is not JsonNode f) continue;
                 int left = Math.Clamp((int)Math.Round(f.GetValue<double>() * 100), 0, 100);
                 min = Math.Min(min, left);
-                var w = b["window"]?.ToString() == "weekly" ? "주간" : b["window"]?.ToString() ?? "";
-                parts.Add($"{w} {left}%".Trim());
-                if (DateTime.TryParse(b["reset_time"]?.ToString(), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var rt))
-                    tips.Add($"{g?["name"]} 초기화 {rt.ToLocalTime():M/d HH:mm}");
+                var w = b["window"]?.ToString() switch { "weekly" => "주간", "daily" => "일간", "monthly" => "월간", var x => x ?? "" };
+                DateTimeOffset? at = DateTimeOffset.TryParse(b["reset_time"]?.ToString(), null, System.Globalization.DateTimeStyles.AssumeUniversal, out var rt) ? rt : null;
+                wins.Add(new UsageWindow(w, left, at));
             }
-        return parts.Count == 0 ? (null, false) : (new EngineUsage("Antigravity " + string.Join(" · ", parts) + " 남음", min, string.Join("\n", tips)), false);
+        return wins.Count == 0 ? (null, false) : (new EngineUsage("Antigravity", wins), false);
     }
 
     /// <summary>`grok usage --json` (free; needs Grok's background service). The JSON shape isn't documented, so any object with
@@ -139,7 +178,7 @@ public static class Engines
         if (Environment.GetEnvironmentVariable("EP_DEBUG") == "1")
             try { File.AppendAllText(Path.Combine(Util.LocalData, "translate.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} grok usage: exit {r.Code}, json={(j != null)}\n"); } catch { }
         if (j == null) return null;
-        var parts = new List<string>(); var tips = new List<string>(); int min = 100;
+        var wins = new List<UsageWindow>(); int min = 100;
         void Visit(JsonNode? n, string name)
         {
             if (n is JsonArray a) { foreach (var x in a) Visit(x, name); return; }
@@ -164,21 +203,21 @@ public static class Engines
                 l = Math.Clamp(l, 0, 100); min = Math.Min(min, l);
                 var label = (o["window"] ?? o["period"] ?? o["name"])?.ToString() ?? name;
                 label = label switch { "weekly" or "week" => "주간", "daily" or "day" => "일간", "monthly" or "month" => "월간", _ => label.Length <= 12 ? label : "" };
-                parts.Add($"{label} {l}%".Trim());
+                DateTimeOffset? at = null;
                 foreach (var (k, v) in o)
                 {
                     if (!k.Contains("reset", StringComparison.OrdinalIgnoreCase) || v is not JsonValue rv) continue;
-                    DateTimeOffset? at = null;
-                    if (rv.TryGetValue<double>(out var secs)) at = secs > 1e12 ? DateTimeOffset.FromUnixTimeMilliseconds((long)secs) : DateTimeOffset.FromUnixTimeSeconds((long)secs);
-                    else if (DateTimeOffset.TryParse(rv.ToString(), out var d)) at = d;
-                    if (at != null) { tips.Add($"{label} 초기화 {at.Value.ToLocalTime():M/d HH:mm}".Trim()); break; }
+                    if (rv.TryGetValue<double>(out var secs)) at = secs > 1e12 ? DateTimeOffset.FromUnixTimeMilliseconds((long)secs) : secs > 1e9 ? DateTimeOffset.FromUnixTimeSeconds((long)secs) : null;
+                    else if (DateTimeOffset.TryParse(rv.ToString(), null, System.Globalization.DateTimeStyles.AssumeUniversal, out var d)) at = d;
+                    if (at != null) break;
                 }
+                if (!wins.Any(x => x.Name == label && x.Left == l)) wins.Add(new UsageWindow(label, l, at));
                 return;
             }
             foreach (var (k, v) in o) Visit(v, k);
         }
         Visit(j, "");
-        return parts.Count == 0 ? null : new EngineUsage("Grok " + string.Join(" · ", parts.Distinct()) + " 남음", min, tips.Count > 0 ? string.Join("\n", tips) : null);
+        return wins.Count == 0 ? null : new EngineUsage("Grok", wins);
     }
 
     /// <summary>Codex quota through its own app-server protocol (`account/rateLimits/read`): no tokens, no credential files read.</summary>
@@ -194,7 +233,9 @@ public static class Engines
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment.Remove("OPENAI_API_KEY"); psi.Environment.Remove("CODEX_API_KEY");
+        Proc.Quiet(psi);
         using var p = System.Diagnostics.Process.Start(psi)!;
+        using var job = ChildJob.Hold(p);   // the app server and anything it starts end with this check
         _ = p.StandardError.ReadToEndAsync();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         try
@@ -208,17 +249,16 @@ public static class Engines
                 if (!line.Contains("\"id\":2")) continue;
                 var rl = JsonNode.Parse(line)?["result"]?["rateLimits"];
                 if (rl == null) return null;
-                var parts = new List<string>(); var tips = new List<string>(); int min = 100;
+                var wins = new List<UsageWindow>(); int min = 100;
                 foreach (var k in new[] { "primary", "secondary" })
                 {
                     if (rl[k] is not JsonObject w || w["usedPercent"] == null) continue;
                     int left = Math.Clamp(100 - (int)Math.Round(w["usedPercent"]!.GetValue<double>()), 0, 100);
                     min = Math.Min(min, left);
                     double mins = w["windowDurationMins"]?.GetValue<double>() ?? 0;
-                    parts.Add($"{WindowName(mins)} {left}%".Trim());
-                    if (w["resetsAt"] is JsonNode ra) tips.Add($"{WindowName(mins)} 초기화 {DateTimeOffset.FromUnixTimeSeconds(ra.GetValue<long>()).ToLocalTime():M/d HH:mm}".Trim());
+                    wins.Add(new UsageWindow(WindowName(mins), left, w["resetsAt"] is JsonValue ra && ra.TryGetValue<long>(out var rs) && rs > 1e9 ? DateTimeOffset.FromUnixTimeSeconds(rs) : null));
                 }
-                return parts.Count == 0 ? null : new EngineUsage("Codex " + string.Join(" · ", parts) + " 남음", min, string.Join("\n", tips));
+                return wins.Count == 0 ? null : new EngineUsage("Codex", wins);
             }
         }
         catch { }

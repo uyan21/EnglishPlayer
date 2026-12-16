@@ -167,14 +167,168 @@ public static class Util
     public static string? FindFfmpeg() => FindTool("ffmpeg.exe", @"C:\ffmpeg");
 }
 
+/// <summary>
+/// A Windows job object holding a child process and everything it starts: disposing it ends the whole tree
+/// (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), so no updater or helper a CLI leaves behind outlives the call.
+/// </summary>
+public sealed class ChildJob : IDisposable
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern IntPtr CreateJobObject(IntPtr attrs, string? name);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, int size);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr h);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct BasicLimits
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct ExtendedLimits
+    {
+        public BasicLimits Basic;
+        public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;   // IO_COUNTERS
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    const uint KillOnJobClose = 0x2000;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct PortInfo { public IntPtr Key, Port; }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "SetInformationJobObject")]
+    static extern bool SetPort(IntPtr job, int infoClass, ref PortInfo info, int size);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr CreateIoCompletionPort(IntPtr file, IntPtr existing, UIntPtr key, uint threads);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool GetQueuedCompletionStatus(IntPtr port, out uint msg, out UIntPtr key, out IntPtr overlapped, uint ms);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool TerminateProcess(IntPtr h, uint code);
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    static extern int NtSuspendProcess(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    static extern int NtQueryInformationProcess(IntPtr h, int cls, IntPtr buf, int len, out int ret);
+    [System.Runtime.InteropServices.DllImport("ntdll.dll", EntryPoint = "NtQueryInformationProcess")]
+    static extern int NtQueryBasic(IntPtr h, int cls, ref BasicInfo buf, int len, out int ret);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct BasicInfo { public IntPtr ExitStatus, Peb, Affinity, BasePriority, Pid, ParentPid; }
+
+    IntPtr _h, _port;
+    readonly HashSet<int> _cut = new();
+
+    /// <summary>Background updaters CLIs start on their own; they open a console of their own (a Windows Terminal window here).</summary>
+    static readonly string[] Unwanted = ["--bg-updater"];
+    /// <summary>Processes stopped as unwanted (tests read it).</summary>
+    public static int Stopped;
+
+    /// <summary>Puts a just-started process in a new job (null when Windows refuses: the caller still kills the tree itself).
+    /// A process the job gets that is a CLI's own background updater is stopped as soon as it is created, with everything it starts.</summary>
+    public static ChildJob? Hold(System.Diagnostics.Process p)
+    {
+        var h = CreateJobObject(IntPtr.Zero, null);
+        if (h == IntPtr.Zero) return null;
+        var info = new ExtendedLimits { Basic = new BasicLimits { LimitFlags = KillOnJobClose } };
+        if (!SetInformationJobObject(h, 9 /* JobObjectExtendedLimitInformation */, ref info, System.Runtime.InteropServices.Marshal.SizeOf<ExtendedLimits>()))
+        { CloseHandle(h); return null; }
+        var j = new ChildJob { _h = h };
+        var port = CreateIoCompletionPort(new IntPtr(-1), IntPtr.Zero, UIntPtr.Zero, 1);
+        if (port != IntPtr.Zero)
+        {
+            var pi = new PortInfo { Key = h, Port = port };
+            if (SetPort(h, 7 /* JobObjectAssociateCompletionPortInformation */, ref pi, System.Runtime.InteropServices.Marshal.SizeOf<PortInfo>()))
+            {
+                j._port = port;
+                new Thread(() => j.Watch(p.Id)) { IsBackground = true, Name = "job watch" }.Start();
+            }
+            else CloseHandle(port);
+        }
+        if (!AssignProcessToJobObject(h, p.Handle)) { j.Dispose(); return null; }
+        return j;
+    }
+
+    /// <summary>Each process created in the job: an updater (or a child of one) is ended at once.</summary>
+    void Watch(int root)
+    {
+        var port = _port;
+        while (GetQueuedCompletionStatus(port, out var msg, out _, out var ov, uint.MaxValue))
+        {
+            if (msg != 6 /* JOB_OBJECT_MSG_NEW_PROCESS */) continue;
+            int pid = (int)ov;
+            if (pid == root) continue;
+            var ph = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */ | 0x0001 /* TERMINATE */ | 0x0800 /* SUSPEND_RESUME */, false, pid);
+            if (ph == IntPtr.Zero) continue;
+            bool keep = false;
+            try
+            {
+                var bi = new BasicInfo();
+                int parent = NtQueryBasic(ph, 0, ref bi, System.Runtime.InteropServices.Marshal.SizeOf<BasicInfo>(), out _) == 0 ? (int)bi.ParentPid : 0;
+                bool cut; lock (_cut) cut = _cut.Contains(parent);
+                if (!cut && CommandLine(ph) is { } cl) cut = Unwanted.Any(u => System.Text.RegularExpressions.Regex.IsMatch(cl, $@"(^|\s){System.Text.RegularExpressions.Regex.Escape(u)}(\s|=|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+                if (cut)
+                {
+                    // frozen before it runs a single instruction; ended a moment later, once the CLI's own CreateProcess has
+                    // returned (ending it mid-creation made that call fail with "access denied", which could break the CLI)
+                    lock (_cut) _cut.Add(pid);
+                    NtSuspendProcess(ph);
+                    Interlocked.Increment(ref Stopped);
+                    keep = true;
+                    var h = ph;
+                    _ = Task.Delay(1500).ContinueWith(_ => { TerminateProcess(h, 1); CloseHandle(h); });
+                }
+            }
+            finally { if (!keep) CloseHandle(ph); }
+        }
+    }
+
+    static string? CommandLine(IntPtr ph)
+    {
+        var buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(8192);
+        try
+        {
+            if (NtQueryInformationProcess(ph, 60 /* ProcessCommandLineInformation */, buf, 8192, out _) != 0) return null;
+            int len = System.Runtime.InteropServices.Marshal.ReadInt16(buf);   // UNICODE_STRING { Length, MaxLength, Buffer }
+            var ptr = System.Runtime.InteropServices.Marshal.ReadIntPtr(buf, IntPtr.Size);
+            return ptr == IntPtr.Zero ? null : System.Runtime.InteropServices.Marshal.PtrToStringUni(ptr, len / 2);
+        }
+        finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buf); }
+    }
+
+    public void Dispose()
+    {
+        var h = Interlocked.Exchange(ref _h, IntPtr.Zero); if (h != IntPtr.Zero) CloseHandle(h);
+        var port = Interlocked.Exchange(ref _port, IntPtr.Zero); if (port != IntPtr.Zero) CloseHandle(port);   // ends the watch thread
+    }
+}
+
 /// <summary>Runs a console process without a window, feeding stdin and collecting output.</summary>
 public static class Proc
 {
     public sealed record Result(int Code, string Out, string Err);
 
+    /// <summary>
+    /// Switches every engine CLI's self-update / background updater off for the calls the app makes (an updater starts its
+    /// own processes with a new console, which Windows Terminal shows as a window). Harmless for programs that don't read them.
+    /// </summary>
+    public static void Quiet(System.Diagnostics.ProcessStartInfo psi)
+    {
+        psi.Environment["DISABLE_AUTOUPDATER"] = "1";                 // Claude Code
+        psi.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1";         // Antigravity (its --bg-updater ran `agy --version` in a console)
+        psi.Environment["GROK_DISABLE_AUTOUPDATER"] = "1";            // Grok
+        psi.Environment["GROK_TELEMETRY_ENABLED"] = "0";
+    }
+
     public static async Task<Result> RunAsync(string exe, IEnumerable<string> args, string? stdin = null,
         string? workDir = null, TimeSpan? timeout = null, Action<string>? onErrLine = null,
-        IDictionary<string, string?>? env = null, CancellationToken ct = default, Action<string>? onOutLine = null)
+        IDictionary<string, string?>? env = null, CancellationToken ct = default, Action<string>? onOutLine = null, bool contain = true)
     {
         var psi = new System.Diagnostics.ProcessStartInfo(exe)
         {
@@ -187,6 +341,7 @@ public static class Proc
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
+        Quiet(psi);
         if (env != null)
             foreach (var (k, v) in env)
                 if (v == null) psi.Environment.Remove(k); else psi.Environment[k] = v;
@@ -206,6 +361,8 @@ public static class Proc
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (timeout is { } to) cts.CancelAfter(to);
         p.Start();
+        // everything it starts stays in its job and ends with the call (returned, timed out or cancelled)
+        using var job = contain ? ChildJob.Hold(p) : null;
         // cancel / time-out kills the process tree right away, even while the prompt is still being written
         using var kill = cts.Token.Register(() => { try { p.Kill(true); } catch { } });
         // the prompt goes in at once on its own thread: `claude -p` gives up when no input arrives within 3 s, and an

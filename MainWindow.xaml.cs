@@ -114,7 +114,11 @@ public partial class MainWindow : Window
             Feed();
             _ = RefreshUsageAsync();
             _ = RefreshEnginesAsync(force: true);
-            new DispatcherTimer(TimeSpan.FromMinutes(5), DispatcherPriority.Background, (_, _) => _ = RefreshAllUsageAsync(force: true), Dispatcher).Start();
+            // only the selected engine's quota: another engine's CLI is never started in the background
+            var every = double.TryParse(Environment.GetEnvironmentVariable("EP_USAGE_TIMER_SEC"), out var sec) && sec >= 10 ? TimeSpan.FromSeconds(sec) : TimeSpan.FromMinutes(5);   // test hook
+            new DispatcherTimer(every, DispatcherPriority.Background, (_, _) => _ = RefreshUsageAsync(force: true), Dispatcher).Start();
+            // the reset countdowns tick each minute from the last answer (no CLI run)
+            new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Background, (_, _) => { if (_settings.Backend != "api") ApplyUsage(_settings.Backend, Engines.Cached(_settings.Backend)); }, Dispatcher).Start();
             _ = AutoUpdateYtDlpAsync();
             _ = CheckForUpdateAsync(force: Environment.GetEnvironmentVariable("EP_UPDATE_URL") != null);   // test feed → check now
             Dispatcher.BeginInvoke(ShowWhatsNew, DispatcherPriority.ApplicationIdle);
@@ -1392,6 +1396,7 @@ public partial class MainWindow : Window
         foreach (var a in new[] { "-v", "error", "-y", "-i", path, "-c", "copy", "-movflags", "+faststart", tmp })
             psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
+        using var job = ChildJob.Hold(p);
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();
         if (p.ExitCode != 0 || !File.Exists(tmp)) throw new Exception("ffmpeg 재포장 실패: " + err.Trim());
@@ -1949,9 +1954,10 @@ public partial class MainWindow : Window
         if (be != _settings.Backend) return;   // another engine is selected now
         if (be == "api") { ShowApiCost(); return; }
         if (!_settings.ShowsUsage || u == null) { UsageText.Visibility = Visibility.Collapsed; return; }
-        UsageText.Text = u.Text;
+        var now = DateTimeOffset.Now;
+        UsageText.Text = u.Compact(now);
         UsageText.Foreground = u.MinLeft < 5 ? Brushes.IndianRed : u.MinLeft < 20 ? Brushes.Orange : (Brush)FindResource("Dim");
-        UsageText.ToolTip = u.Text + (string.IsNullOrEmpty(u.Tip) ? "" : "\n" + u.Tip);
+        UsageText.ToolTip = u.Full(now).Replace(" / ", "\n") + (string.IsNullOrEmpty(u.Tip) ? "" : "\n\n" + u.Tip);
         UsageText.Visibility = Visibility.Visible;
     }
 
@@ -1977,10 +1983,6 @@ public partial class MainWindow : Window
         ShowApiCost();
     });
 
-    /// <summary>Quota of every installed engine, fetched in parallel, so switching the model box shows the numbers at once.</summary>
-    Task RefreshAllUsageAsync(bool force) =>
-        Task.WhenAll(Engines.Order.Where(b => b is "cli" or "agy" or "codex" or "grok" && Engines.Installed(b)).Select(b => FetchUsageForAsync(b, force)));
-
     bool _fillingModels;
     /// <summary>All usable engines' models in one list: "Claude · Opus 5.5", "Antigravity · …", "Codex · …" (API only with a key).</summary>
     void FillModelBox()
@@ -1996,11 +1998,15 @@ public partial class MainWindow : Window
         _fillingModels = false;
     }
 
-    /// <summary>Check which engines are signed in (async, cached) and refresh the list and each engine's quota in the tooltip.</summary>
+    /// <summary>
+    /// Check the selected engine's sign-in and quota and refresh the list (the others keep what 설정 last found: their CLIs
+    /// are only started when 설정 is open or the user picks them).
+    /// </summary>
     async Task RefreshEnginesAsync(bool force = false)
     {
-        var usage = RefreshAllUsageAsync(force);   // runs alongside the login checks
-        await Engines.RefreshAllAsync(force);
+        var be = _settings.Backend;
+        var usage = FetchUsageForAsync(be, force);   // runs alongside the login check
+        await Engines.RefreshAsync(be, force);
         if (!ModelBox.IsDropDownOpen) FillModelBox();
         await usage;
         var lines = Engines.Order.Where(b => b != "api" && Engines.Usable(b)).Select(b => Engines.Cached(b)?.Text).Where(t => t != null);

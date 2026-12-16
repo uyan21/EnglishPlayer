@@ -184,7 +184,7 @@ public static class YouTube
         {
             var before = await VersionAsync(cmd.Value);
             var args = cmd.Value.prefix.Count == 0 ? new List<string> { "-U" } : new List<string> { "-m", "pip", "install", "-U", "yt-dlp" };
-            var r = await Proc.RunAsync(cmd.Value.exe, args, timeout: TimeSpan.FromMinutes(5));
+            var r = await Proc.RunAsync(cmd.Value.exe, args, timeout: TimeSpan.FromMinutes(5), contain: false);   // a self-update may finish in a helper
             var after = await VersionAsync(cmd.Value) ?? before;
             if (after != null) YtDlpVersion = after;
             log($"yt-dlp update (force={force}) exit={r.Code} {before} → {after}: {LastLine((r.Out + "\n" + r.Err).Trim())}");

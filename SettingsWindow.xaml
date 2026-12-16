@@ -47,14 +47,17 @@
     </DockPanel>
     <TextBlock x:Name="KeyHint" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
     <CheckBox x:Name="ClearKey" Content="저장된 API 키 지우기" Margin="0,6,0,0"/>
-    <DockPanel Margin="0,8,0,0">
-      <TextBlock Text="시작 크레딧 ($)" VerticalAlignment="Center" Margin="0,0,8,0"/>
-      <TextBox x:Name="CreditBox" Width="80" FontSize="13" Padding="6,3" Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}" CaretBrush="{StaticResource Text}"
+    <!-- wraps instead of squeezing: on a narrow window the amount must never be cut off -->
+    <WrapPanel Margin="0,8,0,0">
+      <TextBlock Text="시작 크레딧 ($)" VerticalAlignment="Center" Margin="0,0,8,4"/>
+      <TextBox x:Name="CreditBox" Width="80" FontSize="13" Padding="6,3" Margin="0,0,14,4" Background="{StaticResource Panel}" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}" CaretBrush="{StaticResource Text}"
                ToolTip="콘솔에서 확인한 지금 크레딧. 넣으면 위쪽에 남은 금액을 보여 줌"/>
-      <Button DockPanel.Dock="Right" Content="콘솔에서 잔액 확인" Click="Billing_Click" Margin="6,0,0,0"/>
-      <Button x:Name="BCostReset" DockPanel.Dock="Right" Content="초기화" Click="CostReset_Click" Margin="6,0,0,0" ToolTip="사용한 금액을 0부터 다시 셈"/>
-      <TextBlock x:Name="SpentText" VerticalAlignment="Center" Margin="14,0,0,0" Text="사용한 금액 $0.00 (앱 계산)"/>
-    </DockPanel>
+      <TextBlock x:Name="SpentText" VerticalAlignment="Center" Margin="0,0,10,4" Text="사용한 금액 $0.00 (앱 계산)"/>
+      <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+        <Button x:Name="BCostReset" Content="초기화" Click="CostReset_Click" Margin="0,0,6,0" ToolTip="사용한 금액을 0부터 다시 셈"/>
+        <Button Content="콘솔에서 잔액 확인" Click="Billing_Click"/>
+      </StackPanel>
+    </WrapPanel>
     <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0" Text="정확한 잔액은 콘솔 기준이에요. 앱은 이 PC에서 쓴 만큼만 계산해요."/>
 
     <TextBlock Style="{StaticResource Head}" Text="자막 목록"/>
