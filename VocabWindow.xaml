@@ -28,7 +28,7 @@
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button Content="내보내기" Click="Export_Click" Padding="16,7" Margin="0,0,6,0"/>
         <Button Content="삭제 (Del)" Click="Delete_Click" Padding="16,7" Margin="0,0,6,0"/>
-        <Button Content="닫기" IsCancel="True" Padding="16,7" Margin="0"/>
+        <Button Content="닫기" Click="Close_Click" Padding="16,7" Margin="0"/>
       </StackPanel>
       <TextBlock x:Name="CountText" Foreground="{StaticResource Dim}" FontSize="13" VerticalAlignment="Center"/>
     </DockPanel>

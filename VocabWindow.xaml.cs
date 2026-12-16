@@ -61,6 +61,8 @@ public partial class VocabWindow : Window
         Refresh();
         if (List.Items.Count > 0) { List.SelectedIndex = Math.Min(i, List.Items.Count - 1); (List.ItemContainerGenerator.ContainerFromIndex(List.SelectedIndex) as ListBoxItem)?.Focus(); }
     }
+    // modeless window: IsCancel only closes dialogs shown with ShowDialog
+    void Close_Click(object s, RoutedEventArgs e) => Close();
     void Delete_Click(object s, RoutedEventArgs e) => Delete();
 
     void OpenSelected()
@@ -78,7 +80,7 @@ public partial class VocabWindow : Window
 
     void Window_PreviewKeyDown(object s, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) { Close(); e.Handled = true; }
+        if (e.Key == Key.Escape) { if (SearchBox.IsKeyboardFocusWithin && SearchBox.Text.Length > 0) SearchBox.Clear(); else Close(); e.Handled = true; }
         else if (Keyboard.FocusedElement is TextBox) { if (e.Key == Key.Down && List.Items.Count > 0) { List.SelectedIndex = 0; (List.ItemContainerGenerator.ContainerFromIndex(0) as ListBoxItem)?.Focus(); e.Handled = true; } }
         else if (e.Key == Key.Delete) { Delete(); e.Handled = true; }
         else if (e.Key == Key.Enter) { OpenSelected(); e.Handled = true; }
