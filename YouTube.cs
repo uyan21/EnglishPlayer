@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -95,10 +96,13 @@ public static class YouTube
 
     public static string? YtDlpPath => YtDlpCommand()?.exe;
 
-    /// <summary>Every yt-dlp run and the self-update go through this lock, so the exe is never replaced while a fetch uses it.</summary>
-    static readonly SemaphoreSlim YtLock = new(1, 1);
+    /// <summary>yt-dlp runs share these slots (a few may overlap: the video on screen never waits for a playlist batch);
+    /// the self-update takes all of them, so the exe is never replaced while a fetch uses it.</summary>
+    const int YtSlots = 4;
+    static readonly SemaphoreSlim YtLock = new(YtSlots, YtSlots);
 
-    static async Task<Proc.Result> YtDlp(CancellationToken ct, params string[] args)
+    static Task<Proc.Result> YtDlp(CancellationToken ct, params string[] args) => YtDlp(ct, null, args);
+    static async Task<Proc.Result> YtDlp(CancellationToken ct, Action<string>? onOutLine, params string[] args)
     {
         var cmd = YtDlpCommand() ?? throw new YtDlpException("yt-dlp를 찾지 못했어요");
         var a = new List<string>(cmd.prefix) { "--no-warnings", "--no-playlist", "--sleep-requests", "1" };
@@ -106,7 +110,7 @@ public static class YouTube
         a.AddRange(args);
         Proc.Result r;
         await YtLock.WaitAsync(ct);
-        try { r = await Proc.RunAsync(cmd.exe, a, timeout: TimeSpan.FromMinutes(5), ct: ct); }
+        try { r = await Proc.RunAsync(cmd.exe, a, timeout: TimeSpan.FromMinutes(5), ct: ct, onOutLine: onOutLine); }
         finally { YtLock.Release(); }
         if (r.Code != 0 && r.Err.Contains("No module named yt_dlp"))
             throw new YtDlpException("yt-dlp가 설치되어 있지 않아요.");
@@ -167,7 +171,7 @@ public static class YouTube
             log($"yt-dlp update skipped (checked < 6 h ago), version {YtDlpVersion}");
             return null;
         }
-        await YtLock.WaitAsync();
+        for (int i = 0; i < YtSlots; i++) await YtLock.WaitAsync();
         try
         {
             var before = await VersionAsync(cmd.Value);
@@ -182,7 +186,7 @@ public static class YouTube
             return before != null && after != null && before != after ? $"yt-dlp {before} → {after}" : null;
         }
         catch (Exception ex) { log("yt-dlp update failed: " + ex.Message); return null; }
-        finally { YtLock.Release(); }
+        finally { YtLock.Release(YtSlots); }
     }
 
     /// <summary>True for extractor/format breakage that a newer yt-dlp may fix (not rate limits, offline, unavailable/private videos).</summary>
@@ -266,6 +270,85 @@ public static class YouTube
         if (!whisper || !await WhisperAvailableAsync())
             throw new YtFetchException("이 영상엔 영어 자막이 없어요", "No native English captions; whisper (Python + faster-whisper) not available on this PC.");
         return Finish(id, title, dur, "whisper", await WhisperAsync(id, url, dir, status, ct));
+    }
+
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
+
+    /// <summary>Playlist items: one yt-dlp run reads the player data of many videos (no formats, no JS challenge, no files);
+    /// each video's English json3 track is then fetched directly, as soon as its line arrives. onResult gets, per id,
+    /// (VideoMeta, List&lt;Fragment&gt;) (also cached to disk) or an Exception (NotEnglish / no captions / 429 / other).</summary>
+    public static async Task BatchCaptionsAsync(IReadOnlyList<string> ids, string? cookiesFile, Action<string, object> onResult, CancellationToken ct)
+    {
+        var todo = new List<string>();
+        foreach (var id in ids)
+        {
+            if (LoadFragments(id) is { Count: > 0 } f && LoadMeta(id) is { } m) onResult(id, (m, f));
+            else todo.Add(id);
+        }
+        if (todo.Count == 0) return;
+        try { SimulateRateLimit(); }
+        catch (Exception ex) { foreach (var id in todo) onResult(id, ex); return; }
+        var seen = new HashSet<string>();
+        var work = new List<Task>();
+        void OnLine(string line)
+        {
+            if (!line.TrimStart().StartsWith('{')) return;
+            JsonNode? j = null;
+            try { j = JsonNode.Parse(line); } catch { }
+            if (j?["id"]?.ToString() is not { } id || !todo.Contains(id)) return;
+            lock (seen)
+            {
+                if (!seen.Add(id)) return;
+                work.Add(Task.Run(async () =>
+                {
+                    object res;
+                    try { res = await FromInfoAsync(id, j, ct); }
+                    catch (Exception ex) { res = ex; }
+                    onResult(id, res);
+                }));
+            }
+        }
+        var auth = cookiesFile != null ? new[] { "--cookies", cookiesFile } : Array.Empty<string>();
+        var r = await YtDlp(ct, OnLine, [.. auth, "--ignore-no-formats-error", "--skip-download", "--extractor-args", "youtube:player_skip=js;skip=hls,dash",
+            "-j", .. todo.Select(id => "https://www.youtube.com/watch?v=" + id)]);
+        Task[] pending; lock (seen) pending = work.ToArray();
+        await Task.WhenAll(pending);
+        bool limited = Regex.IsMatch(r.Err, @"HTTP Error 429|Too Many Requests|confirm you.re not a bot", RegexOptions.IgnoreCase);
+        foreach (var id in todo)
+        {
+            lock (seen) if (seen.Contains(id)) continue;
+            var err = string.Join("\n", r.Err.Split('\n').Where(l => l.Contains(id)));
+            onResult(id, limited && err.Length == 0 ? new YtRateLimitException("batch: 429") : Classify("영상 정보를 가져오지 못했어요", err.Length > 0 ? err : r.Err));
+        }
+    }
+
+    /// <summary>Same choice as GetCaptionsAsync, from a -j info object: manual English, else native English auto captions.</summary>
+    static async Task<(VideoMeta, List<Fragment>)> FromInfoAsync(string id, JsonNode j, CancellationToken ct)
+    {
+        string title = j["title"]?.ToString() ?? id;
+        double dur = 0; try { dur = j["duration"]?.GetValue<double>() ?? 0; } catch { }
+        static string? Json3(JsonNode? fmts) => (fmts as JsonArray)?.FirstOrDefault(f => f?["ext"]?.ToString() == "json3")?["url"]?.ToString();
+        var subs = j["subtitles"] as JsonObject;
+        var manual = subs?.Where(p => p.Key == "en" || p.Key.StartsWith("en-")).OrderBy(p => p.Key == "en" ? 0 : 1).Select(p => Json3(p.Value)).FirstOrDefault(u => u != null);
+        if (manual != null) return Finish(id, title, dur, "manual", ParseJson3(await GetSubAsync(manual, ct), false));
+        var autos = j["automatic_captions"] as JsonObject;
+        string? audio = j["language"]?.ToString();
+        audio ??= autos?.Select(p => p.Key).FirstOrDefault(k => k.EndsWith("-orig"))?[..^5];
+        if (audio != null && !audio.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+            throw new NotEnglishException(LanguageName(audio), audio);
+        var native = new[] { "en-orig", "en" }.Concat(autos?.Select(p => p.Key).Where(k => k.StartsWith("en-")) ?? [])
+            .Distinct().Select(k => autos?[k] is JsonArray fmts && fmts.Count > 0 && fmts.All(f => !(f?["url"]?.ToString() ?? "").Contains("tlang=")) ? Json3(fmts) : null)
+            .FirstOrDefault(u => u != null);
+        if (native == null) throw new YtFetchException("이 영상엔 영어 자막이 없어요", "No native English captions; whisper (Python + faster-whisper) not available on this PC.");
+        return Finish(id, title, dur, "auto", ParseJson3(await GetSubAsync(native, ct), true));
+    }
+
+    static async Task<string> GetSubAsync(string url, CancellationToken ct)
+    {
+        using var resp = await Http.GetAsync(url, ct);
+        if ((int)resp.StatusCode == 429) throw new YtRateLimitException("subtitle download: HTTP Error 429");
+        if (!resp.IsSuccessStatusCode) throw new YtFetchException("자막 파일을 받지 못했어요", $"subtitle download: HTTP {(int)resp.StatusCode}");
+        return await resp.Content.ReadAsStringAsync(ct);
     }
 
     static string LanguageName(string code) => code.Split('-')[0].ToLowerInvariant() switch

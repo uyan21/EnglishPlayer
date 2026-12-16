@@ -51,6 +51,7 @@ public static class YouTubeAuth
     /// </summary>
     public static async Task<string?> ExportCookiesAsync(CoreWebView2 core)
     {
+        var file = Path.Combine(Util.LocalData, $"yt-cookies-{Guid.NewGuid():N}.txt");   // one file per yt-dlp run: runs may overlap
         if (!await IsSignedInAsync(core)) return null;
         var all = await core.CookieManager.GetCookiesAsync(null);
         var sb = new StringBuilder("# Netscape HTTP Cookie File\n");
@@ -66,21 +67,26 @@ public static class YouTubeAuth
             n++;
         }
         if (n == 0) return null;
-        DeleteCookieFile();
         var sec = new FileSecurity();
         sec.SetAccessRuleProtection(true, false);   // no inherited ACEs: only this user
         sec.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
-        using (var fs = new FileInfo(CookieFile).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, sec))
+        using (var fs = new FileInfo(file).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, sec))
         {
             var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
             fs.Write(bytes, 0, bytes.Length);
         }
-        return CookieFile;
+        return file;
     }
 
-    public static void DeleteCookieFile()
+    public static void DeleteCookieFile(string? file)
     {
-        try { if (File.Exists(CookieFile)) File.Delete(CookieFile); } catch { }
+        try { if (file != null && File.Exists(file)) File.Delete(file); } catch { }
+    }
+
+    /// <summary>Leftovers of a crash (any yt-cookies*.txt).</summary>
+    public static void DeleteStaleCookieFiles()
+    {
+        try { foreach (var f in Directory.EnumerateFiles(Util.LocalData, "yt-cookies*.txt")) File.Delete(f); } catch { }
     }
 
     /// <summary>Delete youtube.com / google.* cookies (sign out of YouTube in this app only).</summary>

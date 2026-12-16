@@ -135,7 +135,7 @@ public static class Proc
 
     public static async Task<Result> RunAsync(string exe, IEnumerable<string> args, string? stdin = null,
         string? workDir = null, TimeSpan? timeout = null, Action<string>? onErrLine = null,
-        IDictionary<string, string?>? env = null, CancellationToken ct = default)
+        IDictionary<string, string?>? env = null, CancellationToken ct = default, Action<string>? onOutLine = null)
     {
         var psi = new System.Diagnostics.ProcessStartInfo(exe)
         {
@@ -157,7 +157,7 @@ public static class Proc
         var errSb = new StringBuilder();
         var outDone = new TaskCompletionSource();
         var errDone = new TaskCompletionSource();
-        p.OutputDataReceived += (_, e) => { if (e.Data == null) outDone.TrySetResult(); else outSb.Append(e.Data).Append('\n'); };
+        p.OutputDataReceived += (_, e) => { if (e.Data == null) outDone.TrySetResult(); else { outSb.Append(e.Data).Append('\n'); onOutLine?.Invoke(e.Data); } };
         p.ErrorDataReceived += (_, e) =>
         {
             if (e.Data == null) { errDone.TrySetResult(); return; }

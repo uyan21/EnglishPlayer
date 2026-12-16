@@ -53,6 +53,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        YouTubeAuth.DeleteStaleCookieFiles();
         CueList.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(CueList_Scrolled));
         System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock)).AddValueChanged(SubEn, SubEn_TextChanged);
         HookSeekBar();
@@ -469,17 +470,19 @@ public partial class MainWindow : Window
 
     /// <summary>Runs a yt-dlp call with the user's YouTube session exported to the (single) cookie file; one at a time, file deleted right after.</summary>
     readonly SemaphoreSlim _cookieLock = new(1, 1);
+    /// <summary>Runs a yt-dlp call with its own exported cookie file (deleted right after), so runs can overlap.</summary>
     async Task<T> WithCookiesAsync<T>(Func<string?, Task<T>> run, CancellationToken ct)
     {
+        string? cookies = null;
         await _cookieLock.WaitAsync(ct);
         try
         {
-            string? cookies = null;
             try { if (Web.CoreWebView2 != null) cookies = await YouTubeAuth.ExportCookiesAsync(Web.CoreWebView2); }
             catch (Exception ex) { Log("cookie export failed: " + ex.GetType().Name); }
-            return await run(cookies);
         }
-        finally { YouTubeAuth.DeleteCookieFile(); _cookieLock.Release(); }
+        finally { _cookieLock.Release(); }
+        try { return await run(cookies); }
+        finally { YouTubeAuth.DeleteCookieFile(cookies); }
     }
     bool _forcedYtDlpUpdate;
 
@@ -872,7 +875,82 @@ public partial class MainWindow : Window
 
     bool _feeding;
     int _bulk429;
-    DateTime _lastBulkFetch;
+
+    // ---- playlist captions, fetched ahead in batches so the translation slots never wait for yt-dlp ----
+    readonly Dictionary<string, TaskCompletionSource<object>> _capAhead = new();   // id → (meta, frags) or Exception
+    readonly HashSet<string> _capRunning = new();   // ids in a running batch (the rest of _capAhead waits for a batch slot)
+    int _batches;
+    CancellationTokenSource _batchCts = new();
+    const int BatchSize = 5, MaxBatches = 3;
+
+    /// <summary>Captions of a playlist item: from disk, or from its batch (started now if it isn't in one yet).</summary>
+    async Task<(VideoMeta, List<Fragment>)> BulkCaptionsAsync(string id, CancellationToken ct)
+    {
+        if (YouTube.LoadFragments(id) is { Count: > 0 } f && YouTube.LoadMeta(id) is { } m) { _capAhead.Remove(id); return (m, f); }
+        while (DateTime.UtcNow < TransJobs.BulkPauseUntil) await Task.Delay(1000, ct);   // YouTube asked us to slow down
+        if (!_capAhead.TryGetValue(id, out var tcs))
+            _capAhead[id] = tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);   // waits for a batch slot
+        Prefetch();
+        object r;
+        try { r = await tcs.Task.WaitAsync(ct); }
+        finally { if (tcs.Task.IsCompleted) _capAhead.Remove(id); }
+        if (r is Exception ex) throw ex;
+        return ((VideoMeta, List<Fragment>))r;
+    }
+
+    /// <summary>Keep caption batches running for the items that wait now and the next ones in the queue
+    /// (twice the concurrency ahead), up to MaxBatches yt-dlp runs at a time. Videos on screen don't wait for these.</summary>
+    void Prefetch()
+    {
+        if (TransJobs.Shutdown || DateTime.UtcNow < TransJobs.BulkPauseUntil || _batches >= MaxBatches) return;
+        int ahead = Math.Max(10, TransJobs.MaxRunning * 2);
+        // items already waiting first, then the next ones in the queue
+        var want = _capAhead.Where(p => !_capRunning.Contains(p.Key) && !p.Value.Task.IsCompleted).Select(p => p.Key).ToList();
+        foreach (var x in TransJobs.Entries.Where(x => x.Batch != null && (x.FetchCts != null || x.Queued)).OrderBy(x => x.Queued ? 1 : 0))
+        {
+            if (want.Count >= ahead) break;
+            if (_capAhead.ContainsKey(x.Id) || _ytId == x.Id) continue;
+            if (System.IO.File.Exists(System.IO.Path.Combine(Util.LocalData, "yt", x.Id, "fragments.json"))) continue;
+            want.Add(x.Id);
+        }
+        while (want.Count > 0 && _batches < MaxBatches)
+        {
+            var ids = want.Take(BatchSize).ToList();
+            want.RemoveRange(0, ids.Count);
+            foreach (var id in ids)
+            {
+                if (!_capAhead.ContainsKey(id)) _capAhead[id] = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _capRunning.Add(id);
+            }
+            _ = RunBatchAsync(ids);
+        }
+    }
+
+    async Task RunBatchAsync(List<string> ids)
+    {
+        _batches++;
+        var ct = _batchCts.Token;
+        var sw = Stopwatch.StartNew();
+        var tcs = ids.ToDictionary(id => id, id => _capAhead[id]);
+        try
+        {
+            await Task.Yield();
+            await WithCookiesAsync(async c =>
+            {
+                await YouTube.BatchCaptionsAsync(ids, c, (id, r) => tcs[id].TrySetResult(r), ct);
+                return true;
+            }, ct);
+            Log($"captions batch {ids.Count} in {sw.Elapsed.TotalSeconds:F1}s: " + string.Join(" ", ids.Select(id => tcs[id].Task.IsCompletedSuccessfully && tcs[id].Task.Result is not Exception ? "ok" : "x")));
+        }
+        catch (OperationCanceledException) { foreach (var t in tcs.Values) t.TrySetCanceled(); }
+        catch (Exception ex) { Log("captions batch failed: " + ex.Message); foreach (var t in tcs.Values) t.TrySetResult(ex); }
+        finally
+        {
+            foreach (var (id, t) in tcs) { _capRunning.Remove(id); t.TrySetCanceled(); if (!t.Task.IsCompletedSuccessfully && _capAhead.GetValueOrDefault(id) == t) _capAhead.Remove(id); }
+            _batches--;
+            Prefetch();
+        }
+    }
 
     /// <summary>Starts queued playlist items while fewer than MaxConcurrent are fetching or translating. Never touches the slot reserve of the video on screen.</summary>
     void Feed()
@@ -888,6 +966,7 @@ public partial class MainWindow : Window
                 next.Queued = false; active++;
                 _ = RunBulkItemAsync(next);
             }
+            Prefetch();   // captions for the next ones while these translate
         }
         finally { _feeding = false; }
     }
@@ -903,16 +982,8 @@ public partial class MainWindow : Window
         {
             await Task.Yield();   // never start inside Feed / the slot pump
             TransJobs.Raise();
-            VideoMeta meta; List<Fragment> frags;
-            await _capLock.WaitAsync(cts.Token);
-            try
-            {
-                var gap = _lastBulkFetch.AddSeconds(3) - DateTime.UtcNow;   // spread the requests a little
-                if (gap > TimeSpan.Zero) await Task.Delay(gap, cts.Token);
-                e.Fetch = "자막 받는 중";
-                (meta, frags) = await FetchCaptionsCoreAsync(id, cts.Token, (t, d) => e.Fetch = OneLine(t), waits: [], whisper: false);
-            }
-            finally { _lastBulkFetch = DateTime.UtcNow; _capLock.Release(); }
+            e.Fetch = "자막 받는 중";
+            var (meta, frags) = await BulkCaptionsAsync(id, cts.Token);
             _bulk429 = 0;
             e.Title = meta.Title;
             if (_ytId == id || TransJobs.Find(id) != null) return;
@@ -926,14 +997,19 @@ public partial class MainWindow : Window
         catch (YtRateLimitException ex)
         {
             // YouTube is pushing back: put it back at the head of the queue and let the whole queue rest (2, 5, 10 min)
-            int mins = new[] { 2, 5, 10 }[Math.Min(_bulk429++, 2)];
-            Log($"[{id}] playlist captions 429 → queue paused {mins} min: {ex.Detail}");
             TransJobs.Entries.Remove(e);
             int qi = TransJobs.Entries.FindIndex(x => x.Queued);
             TransJobs.Entries.Insert(qi >= 0 ? qi : TransJobs.Entries.Count, e);
             e.Queued = true;
-            TransJobs.BulkPauseUntil = DateTime.UtcNow.AddMinutes(mins);
-            _ = Task.Delay(TimeSpan.FromMinutes(mins) + TimeSpan.FromSeconds(1)).ContinueWith(_ => Dispatcher.BeginInvoke(Feed));
+            // other items of the same batch got the same 429: drop those answers so they are fetched again later
+            foreach (var k in _capAhead.Where(p => p.Value.Task.IsCompletedSuccessfully && p.Value.Task.Result is YtRateLimitException).Select(p => p.Key).ToList()) _capAhead.Remove(k);
+            if (DateTime.UtcNow >= TransJobs.BulkPauseUntil)   // one pause per 429, not one per item of the batch
+            {
+                int mins = new[] { 2, 5, 10 }[Math.Min(_bulk429++, 2)];
+                Log($"[{id}] playlist captions 429 → queue paused {mins} min: {ex.Detail}");
+                TransJobs.BulkPauseUntil = DateTime.UtcNow.AddMinutes(mins);
+                _ = Task.Delay(TimeSpan.FromMinutes(mins) + TimeSpan.FromSeconds(1)).ContinueWith(_ => Dispatcher.BeginInvoke(Feed));
+            }
         }
         catch (Exception ex) when (ex is NotEnglishException || ex is YtFetchException { Detail: var dt } && (dt.Contains("No native English captions") || dt.Contains("caption track was empty")))
         {
@@ -957,6 +1033,9 @@ public partial class MainWindow : Window
             e.FetchCts?.Cancel();
             e.Job?.Cts.Cancel();
         }
+        _batchCts.Cancel(); _batchCts = new();   // caption batches running ahead
+        foreach (var t in _capAhead.Values) t.TrySetCanceled();   // and requests waiting for one
+        _capAhead.Clear();
         BgStore.RemoveRange(ids);
         Log($"background: cancelled {ids.Count}");
         TransJobs.Raise();
