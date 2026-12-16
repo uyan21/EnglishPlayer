@@ -50,6 +50,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        HookSeekBar();
         _local = new LocalBackend(Player);
         _yt = new YouTubeBackend(Web);
         _yt.OnClick += () => TogglePlay();
@@ -80,6 +81,9 @@ public partial class MainWindow : Window
                 if (File.Exists(args[1])) LoadVideo(args[1]);
                 else if (YouTube.ParseId(args[1]) != null) _ = OpenYouTubeAsync(args[1]);
             }
+            else if (HistoryStore.Load().OrderByDescending(h => h.LastWatched).FirstOrDefault() is { } last
+                     && (last.Kind == "youtube" ? last.VideoId != null : File.Exists(last.Source)))
+                OpenHistoryEntry(last);   // reopen the last video where it was left
             _timer.Start();
             foreach (var b in BgStore.Load()) _ = AddBackgroundAsync(b.Id, b.Backend, b.Model);   // unfinished background jobs from last time
             _ = RefreshUsageAsync();
@@ -1241,10 +1245,44 @@ public partial class MainWindow : Window
     }
 
     // ---------- seek bar ----------
-    void Seek_DragStart(object s, MouseButtonEventArgs e) => _dragging = true;
-    void Seek_DragEnd(object s, MouseButtonEventArgs e)
+    // The Slider marks track clicks as handled before ordinary handlers run, so its mouse events are hooked with
+    // handledEventsToo and the bar is driven by hand: press anywhere → jump there, drag → follow, release → seek.
+    void HookSeekBar()
+    {
+        Seek.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(Seek_Down), true);
+        Seek.AddHandler(PreviewMouseMoveEvent, new MouseEventHandler(Seek_Move), true);
+        Seek.AddHandler(PreviewMouseLeftButtonUpEvent, new MouseButtonEventHandler(Seek_Up), true);
+        Seek.LostMouseCapture += (_, _) => { if (_dragging) EndSeekDrag(); };
+    }
+    double SeekValueAt(MouseEventArgs e)
+    {
+        if (Seek.Template.FindName("PART_Track", Seek) is System.Windows.Controls.Primitives.Track tr && tr.ActualWidth > 0)
+            return Math.Clamp(tr.ValueFromPoint(e.GetPosition(tr)), Seek.Minimum, Seek.Maximum);
+        return Math.Clamp(e.GetPosition(Seek).X / Math.Max(1, Seek.ActualWidth) * Seek.Maximum, Seek.Minimum, Seek.Maximum);
+    }
+    void Seek_Down(object s, MouseButtonEventArgs e)
+    {
+        if (_media == null || Seek.Maximum <= 1) return;
+        _dragging = true;
+        Seek.Value = SeekValueAt(e);
+        Seek.CaptureMouse();
+        e.Handled = true;
+    }
+    void Seek_Move(object s, MouseEventArgs e)
+    {
+        if (_dragging && e.LeftButton == MouseButtonState.Pressed) Seek.Value = SeekValueAt(e);
+    }
+    void Seek_Up(object s, MouseButtonEventArgs e)
+    {
+        if (!_dragging) return;
+        Seek.Value = SeekValueAt(e);
+        e.Handled = true;
+        EndSeekDrag();
+    }
+    void EndSeekDrag()
     {
         _dragging = false; _target = -1;
+        if (Seek.IsMouseCaptured) Seek.ReleaseMouseCapture();
         _media?.Seek(Seek.Value);
     }
     void Seek_ValueChanged(object s, RoutedPropertyChangedEventArgs<double> e)

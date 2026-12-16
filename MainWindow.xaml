@@ -128,7 +128,6 @@
                      FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" Margin="10,0,0,0" Text="0:00 / 0:00"/>
           <Slider x:Name="Seek" Minimum="0" Maximum="1" IsMoveToPointEnabled="True" Focusable="False"
                   VerticalAlignment="Center"
-                  PreviewMouseLeftButtonDown="Seek_DragStart" PreviewMouseLeftButtonUp="Seek_DragEnd"
                   ValueChanged="Seek_ValueChanged"/>
         </DockPanel>
         <WrapPanel>
