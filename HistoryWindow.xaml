@@ -19,7 +19,7 @@
             <DataTemplate>
               <Grid Margin="0,5,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="13" VerticalAlignment="Center"/>
                 <ProgressBar Grid.Column="1" Value="{Binding Percent, Mode=OneWay}" Maximum="100" Height="8" Margin="10,0,0,0" Foreground="#5AA9E6" Background="#2A2E36" BorderThickness="0"/>
                 <TextBlock Grid.Column="2" Text="{Binding Text}" Foreground="{StaticResource Dim}" FontSize="13" TextAlignment="Right" VerticalAlignment="Center"/>
               </Grid>
@@ -54,8 +54,8 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock Text="{Binding Arrow}" Foreground="{StaticResource Acc}" FontSize="14" VerticalAlignment="Center"/>
             <StackPanel Grid.Column="1">
-              <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
-              <TextBlock Text="{Binding Sub}" Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextWrapping="Wrap" MaxHeight="44"/>
+              <TextBlock Text="{Binding Sub}" Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0"/>
             </StackPanel>
             <Border Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Top" Background="#1F2D22" CornerRadius="9" Padding="9,2">
               <TextBlock Text="{Binding Badge}" Foreground="#7BC47F" FontSize="13"/>
@@ -66,12 +66,12 @@
           <Grid Margin="{Binding Indent}">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
-              <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
-              <TextBlock Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0" TextTrimming="CharacterEllipsis">
+              <TextBlock Text="{Binding Title}" Foreground="{StaticResource Text}" FontSize="15" FontWeight="Bold" TextWrapping="Wrap" MaxHeight="44"/>
+              <TextBlock Foreground="{StaticResource Dim}" FontSize="13" Margin="0,3,0,0" TextWrapping="Wrap" MaxHeight="38">
                 <Run Text="{Binding KindText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding ProgressText, Mode=OneWay}" Foreground="#5AA9E6"/><Run Text="{Binding WhenSep, Mode=OneWay}"/><Run Text="{Binding WhenText, Mode=OneWay}"/>
               </TextBlock>
               <TextBlock Text="{Binding LastCueText}" Visibility="{Binding CueVisible}" Foreground="{StaticResource Ko}" Opacity="0.8" FontFamily="Arial" FontSize="13"
-                         FontStyle="Italic" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                         FontStyle="Italic" Margin="0,3,0,0" TextWrapping="Wrap" MaxHeight="38"/>
             </StackPanel>
             <Border Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Top" Background="{Binding TransBg}" CornerRadius="9" Padding="9,2" Visibility="{Binding TransVisible}">
               <TextBlock Text="{Binding TransText}" Foreground="{Binding TransFg}" FontSize="13"/>

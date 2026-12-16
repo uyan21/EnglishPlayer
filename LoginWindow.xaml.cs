@@ -14,7 +14,7 @@ public partial class LoginWindow : Window
 
     async void Done_Click(object s, RoutedEventArgs e)
     {
-        Msg.Text = "로그인 상태 확인 중…";
+        Msg.Text = "로그인 상태 확인 중";
         var (st, _) = await ClaudeAuth.CheckAsync();
         if (st == ClaudeAuth.State.LoggedIn) { DialogResult = true; return; }
         Msg.Text = st == ClaudeAuth.State.NotInstalled ? "Claude Code가 없어요" : "아직 로그인되지 않았어요";

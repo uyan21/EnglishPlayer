@@ -77,3 +77,5 @@ powershell -ExecutionPolicy Bypass -File packaging\pack-installer.ps1 -Version X
 ## 라이선스
 
 MIT — [LICENSE](LICENSE)
+
+단어장의 "일상 대화 빈도"에 쓰는 영어 단어 빈도 목록(`assets/freq_en.txt.gz`)은 [wordfreq](https://github.com/rspeer/wordfreq) 데이터에서 뽑은 것으로 CC BY-SA 4.0이에요 — [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md)

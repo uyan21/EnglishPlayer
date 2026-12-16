@@ -63,7 +63,7 @@ public abstract class CliBackend(ModelOption model) : ILlmBackend
         finally { if (outFile != null) try { File.Delete(outFile); } catch { } }
     }
 
-    protected static string Trim(string s) => s.Length > 300 ? s[..300] + "…" : s.Trim();
+    protected static string Trim(string s) => s.Length > 300 ? s[..300] : s.Trim();
 }
 
 /// <summary>Claude Code CLI in headless mode (`claude -p`), using the user's own subscription login.</summary>

@@ -38,7 +38,7 @@ public sealed record CueRec(double s, double e, string en, string ko, bool noise
 
 public static class Strings
 {
-    public const string Translating = "번역 중…";
+    public const string Translating = "번역 중";
 }
 
 public static class Util

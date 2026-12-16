@@ -172,6 +172,18 @@ public static class PlaylistStore
             if (any) Write(l);
         }
     }
+    /// <summary>Clears every "no captions" mark; returns (playlist id, item) of the cleared ones.</summary>
+    public static List<(string pl, PlItem it)> ClearNoCaps()
+    {
+        lock (Gate)
+        {
+            var l = Load();
+            var res = l.SelectMany(p => p.Items.Where(x => x.NoCaps).Select(x => (p.Id, x))).ToList();
+            foreach (var (_, it) in res) it.NoCaps = false;
+            if (res.Count > 0) Write(l);
+            return res.GroupBy(x => x.x.Id).Select(g => g.First()).ToList();
+        }
+    }
     /// <summary>The playlist (most recent first) that holds this video, with its position.</summary>
     public static (string id, int index)? FindFor(string vid)
     {
@@ -279,6 +291,8 @@ public static class TransJobs
     public static int EngineCap(string backend) => EngineLimit.TryGetValue(backend, out var l) ? Math.Min(l.limit, MaxRunning) : MaxRunning;
     static int EngineRunning(string backend) => All.Where(x => x.Backend == backend).Sum(x => x.InFlight.Count);
     /// <summary>e.g. "Claude Code 제한 4" for throttled engines, "" when none.</summary>
+    /// <summary>The lowest engine limit among engines with work now (MaxRunning when none is throttled).</summary>
+    public static int ActiveCap() => All.Select(x => x.Backend).Distinct().Select(EngineCap).DefaultIfEmpty(MaxRunning).Min();
     public static string LimitText() => string.Join(", ", EngineLimit.Where(x => x.Value.limit < MaxRunning).Select(x => $"{AppSettings.LabelFor(x.Key)} 제한 {x.Value.limit}"));
 
     public static bool IsPaused(string backend) => Backoff.TryGetValue(backend, out var b) && b.until > DateTime.UtcNow;

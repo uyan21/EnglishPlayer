@@ -119,7 +119,7 @@
                  Margin="10,0,0,0" Visibility="Collapsed"/>
         <TextBlock x:Name="PlPosText" VerticalAlignment="Center" Foreground="{StaticResource Acc}" FontSize="13" Margin="0,0,10,0" Visibility="Collapsed"/>
         <TextBlock VerticalAlignment="Center" x:Name="StatusText" Foreground="{StaticResource Dim}" FontSize="13"
-                 TextTrimming="CharacterEllipsis"/>
+                 TextWrapping="NoWrap"/>
       </DockPanel>
       <Border DockPanel.Dock="Top" x:Name="UpdateBar" Visibility="Collapsed" Background="#1F3A2A" CornerRadius="5"
               Padding="12,6" Margin="0,0,0,8">
@@ -174,7 +174,7 @@
           <Button x:Name="BEn" Style="{StaticResource Nav}" Click="En_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="A"/><TextBlock Text="영어 자막"/><TextBlock Style="{StaticResource NavKey}" Text="E"/></StackPanel></Button>
           <Button x:Name="BKo" Style="{StaticResource Nav}" Click="Ko_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" FontFamily="Malgun Gothic" FontWeight="Bold" FontSize="15" Text="가"/><TextBlock Text="한글 자막"/><TextBlock Style="{StaticResource NavKey}" Text="K"/></StackPanel></Button>
           <Button x:Name="BHistory" Style="{StaticResource Nav}" Click="History_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE81C;"/><TextBlock Text="번역 기록"/><TextBlock Style="{StaticResource NavKey}" Text="H"/></StackPanel></Button>
-          <Button x:Name="BBg" Style="{StaticResource Nav}" Click="BgWindow_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D9;"/><TextBlock Text="백그라운드 번역"/><TextBlock Style="{StaticResource NavKey}" Text="B"/></StackPanel></Button>
+          <Button x:Name="BBg" Style="{StaticResource Nav}" Click="BgWindow_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D9;"/><TextBlock Text="백그라운드 번역"/><Border x:Name="BgBadgeBox" Background="#2F6FA8" Height="18" MinWidth="18" CornerRadius="9" Padding="5,0" Margin="7,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" ToolTip="지금 번역 중인 묶음 수"><TextBlock x:Name="BgBadge" Foreground="White" FontSize="11" FontWeight="SemiBold" FontFamily="Segoe UI" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" LineStackingStrategy="BlockLineHeight" LineHeight="13" Margin="0,0,0,1"/></Border><TextBlock Style="{StaticResource NavKey}" Text="B"/></StackPanel></Button>
           <Button x:Name="BOpen" Style="{StaticResource Nav}" Click="Open_Click"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8E5;"/><TextBlock Text="파일 열기"/><TextBlock Style="{StaticResource NavKey}" Text="O"/></StackPanel></Button>
         </WrapPanel>
         <!-- English dictionary -->
@@ -238,8 +238,8 @@
               <Button DockPanel.Dock="Right" x:Name="BDictAudio" Click="DictAudio_Click" Padding="6,2" Margin="0,0,6,0" VerticalAlignment="Top" Visibility="Collapsed" ToolTip="발음">
                 <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="13" Text="&#xE767;"/>
               </Button>
-              <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                <Run x:Name="DictWord" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="17" FontWeight="Bold"/><Run Text="  "/><Run x:Name="DictPhon" Foreground="{StaticResource Dim}" FontSize="13"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap">
+                <Run x:Name="DictWord" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="17" FontWeight="Bold"/><Run Text="  "/><Run x:Name="DictPhon" Foreground="{StaticResource Dim}" FontSize="13"/><Run x:Name="DictFreq" Foreground="{StaticResource Acc}" FontSize="12"/>
               </TextBlock>
             </DockPanel>
             <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">

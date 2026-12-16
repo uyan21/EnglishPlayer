@@ -24,7 +24,12 @@ public partial class VocabWindow : Window
         if (q.Length > 0) l = l.Where(v => v.Word.Contains(q, StringComparison.OrdinalIgnoreCase) || v.Meaning.Contains(q, StringComparison.OrdinalIgnoreCase)
                                            || (v.Ctx?.En.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false));
         if (HideLearned.IsChecked == true) l = l.Where(v => !v.Learned);
-        return SortBox.SelectedIndex == 1 ? l.OrderByDescending(v => v.Count).ThenByDescending(v => v.Last) : l.OrderByDescending(v => v.Last);
+        return SortBox.SelectedIndex switch
+        {
+            1 => l.OrderByDescending(v => v.Count).ThenByDescending(v => v.Last),
+            2 => l.OrderBy(v => v.Rank).ThenByDescending(v => v.Last),
+            _ => l.OrderByDescending(v => v.Last),
+        };
     }
 
     void Refresh()
@@ -62,6 +67,12 @@ public partial class VocabWindow : Window
     {
         if (List.SelectedItem is not VocabEntry { Ctx: { } c }) return;
         if (_main.OpenContext(c)) Close();
+    }
+    void Ctx_Click(object s, MouseButtonEventArgs e)
+    {
+        if (s is not FrameworkElement { DataContext: VocabCtxRow r }) return;
+        e.Handled = true;
+        if (_main.OpenContext(r.C)) Close();
     }
     void List_MouseDoubleClick(object s, MouseButtonEventArgs e) { if (e.OriginalSource is not CheckBox) OpenSelected(); }
 

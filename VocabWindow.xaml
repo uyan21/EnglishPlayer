@@ -8,6 +8,7 @@
       <ComboBox DockPanel.Dock="Right" x:Name="SortBox" Width="130" Margin="8,0,0,0" SelectionChanged="Filter_Changed" VerticalContentAlignment="Center">
         <ComboBoxItem Content="최근순" IsSelected="True"/>
         <ComboBoxItem Content="많이 찾은 순"/>
+        <ComboBoxItem Content="자주 쓰는 순"/>
       </ComboBox>
       <CheckBox DockPanel.Dock="Right" x:Name="HideLearned" Content="외운 단어 숨기기" Foreground="{StaticResource Text}" Margin="10,0,0,0" VerticalAlignment="Center" Click="Filter_Changed"/>
       <Grid>
@@ -58,15 +59,36 @@
                       Content="외움" Foreground="{StaticResource Dim}" FontSize="12"/>
             <StackPanel Opacity="{Binding RowOpacity}">
               <DockPanel>
-                <TextBlock DockPanel.Dock="Right" Text="{Binding Info}" Foreground="{StaticResource Dim}" FontSize="12" Margin="10,2,0,0" MaxWidth="260" TextTrimming="CharacterEllipsis"/>
-                <TextBlock TextTrimming="CharacterEllipsis">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Info}" Foreground="{StaticResource Dim}" FontSize="12" Margin="10,2,0,0"/>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding TierText}" Foreground="{StaticResource Acc}" FontSize="12" Margin="10,2,0,0" ToolTip="일상 대화에서 쓰이는 정도 (영화·드라마 자막 등 빈도)"/>
+                <TextBlock TextWrapping="Wrap">
                   <Run Text="{Binding Word, Mode=OneWay}" Foreground="{StaticResource Text}" FontFamily="Arial" FontSize="16" FontWeight="Bold"/><Run Text="  "/><Run Text="{Binding Phonetic, Mode=OneWay}" Foreground="{StaticResource Dim}" FontSize="13"/>
                 </TextBlock>
               </DockPanel>
               <TextBlock Text="{Binding Meaning}" Foreground="{StaticResource Text}" FontSize="13" Margin="0,3,0,0" TextWrapping="Wrap"/>
-              <TextBlock Visibility="{Binding CtxVisible}" Foreground="{StaticResource Dim}" FontFamily="Arial" FontSize="13" Margin="0,3,0,0" TextTrimming="CharacterEllipsis">
-                <Run Text="{Binding CtxBefore, Mode=OneWay}"/><Run Text="{Binding CtxWord, Mode=OneWay}" Foreground="{StaticResource Ko}"/><Run Text="{Binding CtxAfter, Mode=OneWay}"/>
-              </TextBlock>
+              <ItemsControl ItemsSource="{Binding CtxRows}" Margin="0,2,0,0">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Cursor="Hand" MouseLeftButtonUp="Ctx_Click" CornerRadius="4" Padding="9,5" Margin="0,5,0,0" ToolTip="이 장면 열기">
+                      <Border.Style>
+                        <Style TargetType="Border">
+                          <Setter Property="Background" Value="#1C2027"/>
+                          <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#2A303A"/></Trigger></Style.Triggers>
+                        </Style>
+                      </Border.Style>
+                      <StackPanel>
+                        <TextBlock FontFamily="Arial" FontSize="13" Foreground="#C9CED6" TextWrapping="Wrap">
+                          <Run Text="{Binding Before, Mode=OneWay}"/><Run Text="{Binding Hit, Mode=OneWay}" Foreground="{StaticResource Ko}" FontWeight="Bold"/><Run Text="{Binding After, Mode=OneWay}"/>
+                        </TextBlock>
+                        <TextBlock Text="{Binding Ko}" Visibility="{Binding KoVisible}" Foreground="{StaticResource Dim}" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Foreground="{StaticResource Acc}" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap" Opacity="0.85">
+                          <Run FontFamily="Segoe MDL2 Assets" Text="&#xE768;"/><Run Text=" "/><Run Text="{Binding Where, Mode=OneWay}"/>
+                        </TextBlock>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
             </StackPanel>
           </DockPanel>
         </DataTemplate>

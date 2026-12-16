@@ -26,6 +26,39 @@ public static class NaverDict
     static string Clean(string? html) => html == null ? "" :
         Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", "")), @"\s+", " ").Trim();
 
+    static readonly HashSet<string> Fillers = new(StringComparer.OrdinalIgnoreCase)
+        { "this", "that", "these", "those", "the", "a", "an", "my", "your", "his", "her", "its", "our", "their", "it", "him", "them", "me", "us", "some", "any" };
+
+    /// <summary>Forms to look up: as written, dictionary forms (pulling this crap → pull this crap), without object words (→ pull crap).</summary>
+    public static List<string> Variants(string text)
+    {
+        var words = Regex.Matches(text.Trim(), @"[A-Za-z][A-Za-z'’\-]*").Select(m => m.Value).ToList();
+        var res = new List<string> { Regex.Replace(text.Trim(), @"\s+", " ") };
+        if (words.Count == 0) return res;
+        var lem = words.Select(WordFreq.Lemma).ToList();
+        res.Add(string.Join(" ", words).ToLowerInvariant());
+        res.Add(string.Join(" ", lem));
+        if (words.Count > 1)
+        {
+            var kept = Enumerable.Range(0, words.Count).Where(i => !Fillers.Contains(words[i])).ToList();
+            if (kept.Count > 0 && kept.Count < words.Count) res.Add(string.Join(" ", kept.Select(i => lem[i])));
+        }
+        return res.Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>The first variant with an entry. A phrase's entry must be exactly one of its variants (no loosely related phrase).</summary>
+    public static async Task<DictEntry?> LookUpBestAsync(string text, CancellationToken ct = default)
+    {
+        var vs = Variants(text);
+        foreach (var v in vs.Take(4))
+        {
+            var e = await LookUpAsync(v, ct);
+            if (e == null) continue;
+            if (!v.Contains(' ') || vs.Any(x => string.Equals(x, e.Word, StringComparison.OrdinalIgnoreCase))) return e;
+        }
+        return null;
+    }
+
     /// <summary>null = no entry. Throws on network errors. Recent lookups are cached.</summary>
     public static async Task<DictEntry?> LookUpAsync(string word, CancellationToken ct = default)
     {

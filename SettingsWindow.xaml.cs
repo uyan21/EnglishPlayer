@@ -87,7 +87,7 @@ public partial class SettingsWindow : Window
     async Task RefreshLoginRow(string be)
     {
         var (status, btn) = _loginRows[be];
-        status.Text = "확인 중…";
+        status.Text = "확인 중";
         var (st, _) = be == "cli" ? await ClaudeAuth.CheckAsync() : await ClaudeAuth.CheckOtherAsync(be);
         if ((Environment.GetEnvironmentVariable("EP_TEST_MISSING") ?? "").Split(',').Contains(be)) st = ClaudeAuth.State.NotInstalled;   // test hook
         btn.Content = st == ClaudeAuth.State.NotInstalled ? "설치" : "로그인";
@@ -109,7 +109,7 @@ public partial class SettingsWindow : Window
             return;
         }
         BCheckUpd.IsEnabled = false;
-        VersionText.Text = baseText + " — 확인 중…";
+        VersionText.Text = baseText + " — 확인 중";
         var rel = await UpdateCheck.CheckAsync(AppSettings.Load(), force: true);
         BCheckUpd.IsEnabled = true;
         if (rel == null) { VersionText.Text = baseText + " — 최신 버전이에요"; return; }
@@ -183,7 +183,7 @@ public partial class SettingsWindow : Window
 
     async Task RefreshYouTube()
     {
-        YtLoginText.Text = "확인 중…";
+        YtLoginText.Text = "확인 중";
         try
         {
             bool on = await YouTubeAuth.CheckAsync(this);

@@ -19,11 +19,44 @@ public sealed class VocabCtx
     public double T { get; set; } = -1;
 }
 
+/// <summary>A context line drawn with the looked-up word or phrase highlighted.</summary>
+public sealed class VocabCtxRow
+{
+    public VocabCtx C { get; }
+    public string Before { get; } = "";
+    public string Hit { get; } = "";
+    public string After { get; } = "";
+    public string Ko => C.Ko;
+    public Visibility KoVisible => C.Ko.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string Where => (C.Title.Length > 0 ? C.Title : C.Kind == "local" ? System.IO.Path.GetFileName(C.Source ?? "") : "") + (C.T >= 0 ? " · " + Util.Fmt(C.T) : "");
+
+    public VocabCtxRow(VocabCtx c, string word)
+    {
+        C = c;
+        var m = Find(c.En, word);
+        if (m == null) { Before = c.En; return; }
+        Before = c.En[..m.Index]; Hit = m.Value; After = c.En[(m.Index + m.Length)..];
+    }
+    /// <summary>The phrase as written, else with inflected words (gave up → give up keeps "ga"): each word's stem followed by letters.</summary>
+    static System.Text.RegularExpressions.Match? Find(string en, string word)
+    {
+        var words = word.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return null;
+        var exact = System.Text.RegularExpressions.Regex.Match(en, @"\b" + string.Join(@"\W+", words.Select(System.Text.RegularExpressions.Regex.Escape)) + @"\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (exact.Success) return exact;
+        var loose = System.Text.RegularExpressions.Regex.Match(en, @"\b" + string.Join(@"\W+", words.Select(w => System.Text.RegularExpressions.Regex.Escape(w.Length > 4 ? w[..^2] : w.Length > 2 ? w[..^1] : w) + @"[\w'’]*")),
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return loose.Success ? loose : null;
+    }
+}
+
 public sealed class VocabEntry : INotifyPropertyChanged
 {
     public string Word { get; set; } = "";
     public string Phonetic { get; set; } = "";
     public string Meaning { get; set; } = "";
+    /// <summary>"" = dictionary, "AI" = AI 풀이.</summary>
+    public string Source { get; set; } = "";
     public DateTime First { get; set; }
     public DateTime Last { get; set; }
     public int Count { get; set; }
@@ -33,18 +66,13 @@ public sealed class VocabEntry : INotifyPropertyChanged
 
     [JsonIgnore] public double RowOpacity => Learned ? 0.45 : 1;
     [JsonIgnore] public VocabCtx? Ctx => Contexts.LastOrDefault();
-    [JsonIgnore] public string Info => $"{Count}번 · {Last.ToLocalTime():yyyy-MM-dd}" + (Ctx is { Title.Length: > 0 } c ? $" · {c.Title}" : "");
-    // the context sentence in three parts, so the word can be drawn highlighted
-    [JsonIgnore] public string CtxBefore => Split().a;
-    [JsonIgnore] public string CtxWord => Split().w;
-    [JsonIgnore] public string CtxAfter => Split().b;
-    [JsonIgnore] public Visibility CtxVisible => Ctx is { En.Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
-    (string a, string w, string b) Split()
-    {
-        var en = Ctx?.En ?? "";
-        int i = en.IndexOf(Word, StringComparison.OrdinalIgnoreCase);
-        return i < 0 ? (en, "", "") : (en[..i], en.Substring(i, Word.Length), en[(i + Word.Length)..]);
-    }
+    [JsonIgnore] public string Info => (Source == "AI" ? "AI 풀이 · " : "") + $"{Count}번 · {Last.ToLocalTime():yyyy-MM-dd}";
+    int _rank = -1;
+    [JsonIgnore] public int Rank => _rank >= 0 ? _rank : _rank = WordFreq.Rank(Word);
+    [JsonIgnore] public int Tier => WordFreq.Tier(Rank);
+    [JsonIgnore] public string TierText => $"일상 {new string('●', Tier)} {WordFreq.Name(Tier)}";
+    /// <summary>Where it was looked up, newest first (up to 3).</summary>
+    [JsonIgnore] public List<VocabCtxRow> CtxRows => Contexts.Where(c => c.En.Length > 0).Reverse().Select(c => new VocabCtxRow(c, Word)).ToList();
 
     public event PropertyChangedEventHandler? PropertyChanged;
     void Changed(string p) => PropertyChanged?.Invoke(this, new(p));
@@ -65,17 +93,24 @@ public static class VocabStore
     }
     public static void Save(List<VocabEntry> list) { lock (Gate) Util.AtomicWrite(FilePath, JsonSerializer.Serialize(list, Util.Json)); }
 
-    public static void Add(DictEntry e, VocabCtx? ctx)
+    public static void Add(DictEntry e, VocabCtx? ctx) =>
+        Add(e.Word, e.Phonetic, string.Join("; ", e.Senses.SelectMany(s => s.Means).Take(3)), "", ctx);
+
+    public static void AddAi(string phrase, Explanation x, VocabCtx? ctx) =>
+        Add(phrase.Trim().ToLowerInvariant(), null, x.Nuance.Length > 0 ? $"{x.Meaning} ({x.Nuance})" : x.Meaning, "AI", ctx);
+
+    static void Add(string word, string? phonetic, string meaning, string source, VocabCtx? ctx)
     {
         lock (Gate)
         {
             var list = Load();
-            var key = e.Word.Trim();
+            var key = word.Trim();
             var v = list.FirstOrDefault(x => string.Equals(x.Word, key, StringComparison.OrdinalIgnoreCase));
             var now = DateTime.UtcNow;
             if (v == null) { v = new VocabEntry { Word = key, First = now }; list.Add(v); }
-            v.Phonetic = e.Phonetic ?? v.Phonetic;
-            v.Meaning = string.Join("; ", e.Senses.SelectMany(s => s.Means).Take(3));
+            v.Phonetic = phonetic ?? v.Phonetic;
+            v.Meaning = meaning;
+            v.Source = source;
             v.Last = now; v.Count++;
             if (ctx is { En.Length: > 0 } && !v.Contexts.Any(c => c.En == ctx.En && c.VideoId == ctx.VideoId && c.Source == ctx.Source))
             {
@@ -93,12 +128,12 @@ public static class VocabStore
     public static void ExportCsv(string path, IEnumerable<VocabEntry> list)
     {
         static string Q(string? s) => "\"" + (s ?? "").Replace("\"", "\"\"").Replace("\r", " ").Replace("\n", " ") + "\"";
-        var sb = new StringBuilder("word,phonetic,meaning,sentence,sentence_ko,video,time,count,date\r\n");
+        var sb = new StringBuilder("word,phonetic,meaning,sentence,sentence_ko,video,time,count,date,frequency\r\n");
         foreach (var v in list)
         {
             var c = v.Ctx;
             sb.Append(string.Join(",", Q(v.Word), Q(v.Phonetic), Q(v.Meaning), Q(c?.En), Q(c?.Ko), Q(c?.Title),
-                Q(c is { T: >= 0 } ? Util.Fmt(c.T) : ""), v.Count.ToString(), Q(v.Last.ToLocalTime().ToString("yyyy-MM-dd")))).Append("\r\n");
+                Q(c is { T: >= 0 } ? Util.Fmt(c.T) : ""), v.Count.ToString(), Q(v.Last.ToLocalTime().ToString("yyyy-MM-dd")), Q(WordFreq.Name(v.Tier)))).Append("\r\n");
         }
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
     }

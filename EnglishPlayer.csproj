@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Resource Include="app.ico" />
+    <EmbeddedResource Include="assets\freq_en.txt.gz" LogicalName="freq_en.txt.gz" />
   </ItemGroup>
 
   <ItemGroup>

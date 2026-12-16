@@ -101,6 +101,7 @@ public partial class MainWindow : Window
             foreach (var b in BgStore.Load())   // unfinished background jobs from last time (playlist items wait in the queue again)
                 if (b.Batch != null) Enqueue(b.Id, b.Title, b.Backend, b.Model, b.Batch);
                 else _ = AddBackgroundAsync(b.Id, b.Backend, b.Model);
+            RequeueUnverifiedNoCaps();
             Feed();
             _ = RefreshUsageAsync();
             _ = RefreshEnginesAsync(force: true);
@@ -147,7 +148,7 @@ public partial class MainWindow : Window
         SaveHistory();
         try
         {
-            await UpdateCheck.DownloadAndRestartAsync(_update, p => Dispatcher.Invoke(() => UpdateText.Text = $"새 버전 v{_update.Version} 받는 중… {p}%"));
+            await UpdateCheck.DownloadAndRestartAsync(_update, p => Dispatcher.Invoke(() => UpdateText.Text = $"새 버전 v{_update.Version} 받는 중 {p}%"));
         }
         catch (Exception ex)
         {
@@ -286,7 +287,7 @@ public partial class MainWindow : Window
         _plCtx = null;
         bool hasVideo = YouTube.ParseId(input) != null;
         if (hasVideo) await OpenVideoAsync(input);   // the video on screen first: the listing waits for its captions
-        else SetStatus("재생목록 불러오는 중…");
+        else SetStatus("재생목록 불러오는 중");
         if (seq != _plSeq) return;
         Playlist? pl = null;
         try { pl = await WithCookiesAsync(c => YouTube.PlaylistAsync(input, CancellationToken.None, c), CancellationToken.None); }
@@ -324,7 +325,7 @@ public partial class MainWindow : Window
         _autoHold = true;
         EmptyText.Visibility = Visibility.Collapsed;
         SetCues(new());
-        ListHeader.Text = "자막 준비 중…";
+        ListHeader.Text = "자막 준비 중";
         Title = $"{BaseTitle} — 유튜브";
 
         _histKey = "yt:" + id;
@@ -470,7 +471,7 @@ public partial class MainWindow : Window
             {
                 _forcedYtDlpUpdate = true;   // once per session
                 Log("captions yt-dlp error, forcing yt-dlp update then retry: " + broken.Detail);
-                status("yt-dlp 업데이트 중…", null);
+                status("yt-dlp 업데이트 중", null);
                 if (await YouTube.UpdateYtDlpAsync(_settings, true, Log) is { } changed) SetStatus(changed);
             }
         }
@@ -505,7 +506,7 @@ public partial class MainWindow : Window
     static string OneLine(string s)
     {
         var l = s.Replace("\r", "").Split('\n').FirstOrDefault(x => x.Trim().Length > 0)?.Trim() ?? "";
-        return l.Length > 90 ? l[..90] + "…" : l;
+        return l.Length > 90 ? l[..90] : l;
     }
 
     void OnYouTubeReady()
@@ -686,7 +687,7 @@ public partial class MainWindow : Window
         finally
         {
             TransJobs.Unregister(job);
-            if (id == _ytId && _state == st) Dispatcher.BeginInvoke(RebuildCues);   // stopped: drop the "번역 중…" marks
+            if (id == _ytId && _state == st) Dispatcher.BeginInvoke(RebuildCues);   // stopped: drop the "번역 중" marks
         }
     }
 
@@ -829,7 +830,7 @@ public partial class MainWindow : Window
         foreach (var id in ids.Distinct()) _ = AddBackgroundAsync(id);
         foreach (var list in lists)
         {
-            _bgWin?.Note("재생목록 불러오는 중…");
+            _bgWin?.Note("재생목록 불러오는 중");
             try
             {
                 var url = "https://www.youtube.com/playlist?list=" + list;
@@ -889,7 +890,9 @@ public partial class MainWindow : Window
     readonly HashSet<string> _capRunning = new();   // ids in a running batch (the rest of _capAhead waits for a batch slot)
     int _batches;
     CancellationTokenSource _batchCts = new();
-    const int BatchSize = 5, MaxBatches = 3;
+    const int BatchSize = 20, MaxBatches = 1;   // one polite lane: a single yt-dlp run reads 20 videos one after another
+    int _batchLimit = MaxBatches, _batchOk;   // one batch at a time after YouTube pushed back, one more per 5 clean batches
+    readonly Queue<DateTime> _noCapsAt = new();   // confirmed "no captions" lately: many in a row means YouTube is degrading answers
 
     /// <summary>Captions of a playlist item: from disk, or from its batch (started now if it isn't in one yet).</summary>
     async Task<(VideoMeta, List<Fragment>)> BulkCaptionsAsync(string id, CancellationToken ct)
@@ -910,18 +913,18 @@ public partial class MainWindow : Window
     /// (twice the concurrency ahead), up to MaxBatches yt-dlp runs at a time. Videos on screen don't wait for these.</summary>
     void Prefetch()
     {
-        if (TransJobs.Shutdown || DateTime.UtcNow < TransJobs.BulkPauseUntil || _batches >= MaxBatches) return;
-        int ahead = Math.Max(10, TransJobs.MaxRunning * 2);
+        if (TransJobs.Shutdown || DateTime.UtcNow < TransJobs.BulkPauseUntil || _batches >= _batchLimit) return;
+        int ahead = Math.Max(BatchSize, TransJobs.MaxRunning * 2);
         // items already waiting first, then the next ones in the queue
         var want = _capAhead.Where(p => !_capRunning.Contains(p.Key) && !p.Value.Task.IsCompleted).Select(p => p.Key).ToList();
         foreach (var x in TransJobs.Entries.Where(x => x.Batch != null && (x.FetchCts != null || x.Queued)).OrderBy(x => x.Queued ? 1 : 0))
         {
             if (want.Count >= ahead) break;
-            if (_capAhead.ContainsKey(x.Id) || _ytId == x.Id) continue;
+            if (_capAhead.ContainsKey(x.Id) || _ytId == x.Id || x.Fetch == "자막 다시 확인") continue;   // that one is being read in full
             if (System.IO.File.Exists(System.IO.Path.Combine(Util.LocalData, "yt", x.Id, "fragments.json"))) continue;
             want.Add(x.Id);
         }
-        while (want.Count > 0 && _batches < MaxBatches)
+        while (want.Count > 0 && _batches < _batchLimit)
         {
             var ids = want.Take(BatchSize).ToList();
             want.RemoveRange(0, ids.Count);
@@ -943,18 +946,35 @@ public partial class MainWindow : Window
         try
         {
             await Task.Yield();
-            await WithCookiesAsync(async c =>
+            // public videos need no sign-in, and the light read is lighter without it; anything that fails here is fetched again in full (with the session)
+            var got = new Dictionary<string, object>();
+            static bool NoCaps(object r) => r is YtFetchException { Detail: YouTube.BatchNoCaps };
+            // each video is handed over as soon as its line is read (translation starts while the run goes on);
+            // "no caption tracks" answers wait for the end of the run, to tell YouTube stripping answers from a real absence
+            await YouTube.BatchCaptionsAsync(ids, null, (id, r) =>
             {
-                await YouTube.BatchCaptionsAsync(ids, c, (id, r) => tcs[id].TrySetResult(r), ct);
-                return true;
+                lock (got) got[id] = r;
+                if (!NoCaps(r) && r is not YtNotReachedException) Dispatcher.BeginInvoke(() => tcs[id].TrySetResult(r));
             }, ct);
-            Log($"captions batch {ids.Count} in {sw.Elapsed.TotalSeconds:F1}s: " + string.Join(" ", ids.Select(id => tcs[id].Task.IsCompletedSuccessfully && tcs[id].Task.Result is not Exception ? "ok" : "x")));
+            int bad = got.Values.Count(NoCaps);
+            if (bad >= 3 && bad * 4 >= got.Count)   // many "no captions" in one run: YouTube is handing out stripped answers, not a real absence
+                foreach (var k in got.Where(p => NoCaps(p.Value)).Select(p => p.Key).ToList()) got[k] = new YtRateLimitException($"batch: {bad}/{ids.Count} came back without caption tracks");
+            foreach (var (id, r) in got) if (r is not YtNotReachedException) tcs[id].TrySetResult(r);   // not reached: stays pending for the next run
+            string Mark(string id) => !got.TryGetValue(id, out var r) ? "-" : r is not Exception ? "ok" : NoCaps(r) ? "?" : r is YtRateLimitException ? "429" : r is YtNotReachedException ? "." : "x";
+            Log($"captions batch {ids.Count} in {sw.Elapsed.TotalSeconds:F1}s (lane {_batches}/{_batchLimit}): " + string.Join(" ", ids.Select(Mark)));
+            if (got.Values.Any(r => r is YtRateLimitException)) { _batchLimit = 1; _batchOk = 0; }
+            else if (got.Values.All(r => r is not Exception) && ++_batchOk >= 5 && _batchLimit < MaxBatches) { _batchLimit++; _batchOk = 0; }
         }
         catch (OperationCanceledException) { foreach (var t in tcs.Values) t.TrySetCanceled(); }
         catch (Exception ex) { Log("captions batch failed: " + ex.Message); foreach (var t in tcs.Values) t.TrySetResult(ex); }
         finally
         {
-            foreach (var (id, t) in tcs) { _capRunning.Remove(id); t.TrySetCanceled(); if (!t.Task.IsCompletedSuccessfully && _capAhead.GetValueOrDefault(id) == t) _capAhead.Remove(id); }
+            foreach (var (id, t) in tcs)
+            {
+                _capRunning.Remove(id);
+                if (ct.IsCancellationRequested) t.TrySetCanceled();   // [전부 취소]; otherwise unreached ones wait for the next run
+                if ((t.Task.IsCanceled || t.Task.IsFaulted) && _capAhead.GetValueOrDefault(id) == t) _capAhead.Remove(id);
+            }
             _batches--;
             Prefetch();
         }
@@ -991,7 +1011,17 @@ public partial class MainWindow : Window
             await Task.Yield();   // never start inside Feed / the slot pump
             TransJobs.Raise();
             e.Fetch = "자막 받는 중";
-            var (meta, frags) = await BulkCaptionsAsync(id, cts.Token);
+            (VideoMeta, List<Fragment>) got;
+            try { got = await BulkCaptionsAsync(id, cts.Token); }
+            catch (Exception ex) when (ex is not (OperationCanceledException or YtRateLimitException))
+            {
+                // the batch's light read is never the last word: read this video in full (signed in) before giving up on it
+                Log($"[{id}] batch: {ex.Message} ({(ex as YtFetchException)?.Detail ?? ex.GetType().Name}) → full check");
+                e.Fetch = "자막 다시 확인";
+                got = await WithCookiesAsync(c => YouTube.GetCaptionsAsync(id, _ => { }, cts.Token, c, whisper: false, background: true), cts.Token);
+                Log($"[{id}] full check: captions found");
+            }
+            var (meta, frags) = got;
             _bulk429 = 0;
             e.Title = meta.Title;
             if (_ytId == id || TransJobs.Find(id) != null) return;
@@ -1014,18 +1044,60 @@ public partial class MainWindow : Window
             if (DateTime.UtcNow >= TransJobs.BulkPauseUntil)   // one pause per 429, not one per item of the batch
             {
                 int mins = new[] { 2, 5, 10 }[Math.Min(_bulk429++, 2)];
-                Log($"[{id}] playlist captions 429 → queue paused {mins} min: {ex.Detail}");
+                _batchLimit = 1; _batchOk = 0;
+                Log($"[{id}] playlist captions 429 → queue paused {mins} min, then one batch at a time: {ex.Detail}");
                 TransJobs.BulkPauseUntil = DateTime.UtcNow.AddMinutes(mins);
                 _ = Task.Delay(TimeSpan.FromMinutes(mins) + TimeSpan.FromSeconds(1)).ContinueWith(_ => Dispatcher.BeginInvoke(Feed));
             }
         }
         catch (Exception ex) when (ex is NotEnglishException || ex is YtFetchException { Detail: var dt } && (dt.Contains("No native English captions") || dt.Contains("caption track was empty")))
         {
-            Log($"[{id}] playlist item: no English captions ({ex.Message})");
+            if (LooksDegraded(e)) return;   // back in the queue, the queue rests
+            Log($"[{id}] playlist item: no English captions, confirmed by a full read ({ex.Message})");
             e.Final = "자막 없음"; BgStore.Remove(id); PlaylistStore.MarkNoCaps(id);
         }
         catch (Exception ex) { Log($"[{id}] playlist captions error: {ex.Message}"); e.Final = "오류: " + OneLine(ex.Message); BgStore.Remove(id); }
-        finally { e.Fetch = ""; e.FetchCts = null; TransJobs.Raise(); }
+        finally { e.Fetch = ""; if (e.FetchCts == cts) e.FetchCts = null; cts.Dispose(); TransJobs.Raise(); }
+    }
+
+    /// <summary>A 4th confirmed "no captions" within 3 minutes: YouTube is more likely stripping answers than all these videos lacking captions.
+    /// The item goes back to the queue head and the queue rests like after a 429.</summary>
+    bool LooksDegraded(BgEntry e)
+    {
+        var now = DateTime.UtcNow;
+        while (_noCapsAt.Count > 0 && now - _noCapsAt.Peek() > TimeSpan.FromMinutes(3)) _noCapsAt.Dequeue();
+        _noCapsAt.Enqueue(now);
+        if (_noCapsAt.Count < 4) return false;
+        _noCapsAt.Clear();
+        TransJobs.Entries.Remove(e);
+        int qi = TransJobs.Entries.FindIndex(x => x.Queued);
+        TransJobs.Entries.Insert(qi >= 0 ? qi : TransJobs.Entries.Count, e);
+        e.Queued = true; _batchLimit = 1; _batchOk = 0;
+        if (DateTime.UtcNow >= TransJobs.BulkPauseUntil)
+        {
+            int mins = new[] { 2, 5, 10 }[Math.Min(_bulk429++, 2)];
+            Log($"[{e.Id}] 4 \"no captions\" in 3 min → treated as throttling, queue paused {mins} min");
+            TransJobs.BulkPauseUntil = DateTime.UtcNow.AddMinutes(mins);
+            _ = Task.Delay(TimeSpan.FromMinutes(mins) + TimeSpan.FromSeconds(1)).ContinueWith(_ => Dispatcher.BeginInvoke(Feed));
+        }
+        return true;
+    }
+
+    /// <summary>Once (v1.2.0): playlist videos that 1.1.15's batch marked "자막 없음" without a full read go back to the queue.</summary>
+    void RequeueUnverifiedNoCaps()
+    {
+        if (_settings.NoCapsRechecked) return;
+        var items = PlaylistStore.ClearNoCaps();
+        int n = 0;
+        foreach (var (pl, it) in items)
+        {
+            if (YouTube.IsTranslated(it.Id) || TransJobs.Entries.Any(x => x.Id == it.Id && x.Active)) continue;
+            Enqueue(it.Id, it.Title, _settings.Backend, _settings.ModelOption.Key, pl);
+            BgStore.AddRange([new(it.Id, _settings.Backend, _settings.ModelOption.Key, pl, it.Title)]);
+            n++;
+        }
+        Log($"re-queued {n} playlist videos marked \"no captions\" before full checks existed");
+        _settings.NoCapsRechecked = true; _settings.Save();
     }
 
     /// <summary>[전부 취소]: everything queued or translating in the background (the video on screen keeps going).</summary>
@@ -1082,7 +1154,7 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) { e.Final = "취소됨"; }
         catch (NotEnglishException) { e.Final = "오류: 영어 음성이 아니에요"; BgStore.Remove(id); }
         catch (Exception ex) { Log($"[{id}] background captions error: {ex.Message}"); e.Final = "오류: " + OneLine(ex.Message); BgStore.Remove(id); }
-        finally { e.Fetch = ""; e.FetchCts = null; TransJobs.Raise(); }
+        finally { e.Fetch = ""; if (e.FetchCts == cts) e.FetchCts = null; cts.Dispose(); TransJobs.Raise(); }
     }
 
     public void BgPlay(BgEntry e) => _ = OpenYouTubeAsync(e.Id);
@@ -1117,8 +1189,12 @@ public partial class MainWindow : Window
     {
         int n = TransJobs.Snapshot().Select(j => j.Id).Concat(TransJobs.Entries.Where(x => x.Queued || x.FetchCts != null).Select(x => x.Id))
             .Where(x => x != _ytId).Distinct().Count();
-        BgText.Text = n > 0 ? $"백그라운드 번역 {n}" : "";
+        int run = TransJobs.Running, max = TransJobs.MaxRunning, cap = TransJobs.ActiveCap();
+        int wait = TransJobs.Entries.Count(x => x.Queued || x.FetchCts != null);
+        BgText.Text = n > 0 ? $"백그라운드 번역 · 번역 중 {run}/{max}" + (cap < max ? $" (제한 {cap})" : "") + (wait > 0 ? $" · 대기 {wait}" : "") : "";
         BgText.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BgBadge.Text = run.ToString();
+        BgBadgeBox.Visibility = n > 0 && run > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     string HeaderModel() => _state == null ? "" : HeaderModel(_state);
@@ -1128,7 +1204,7 @@ public partial class MainWindow : Window
         return models.Count switch { 0 => "", 1 => models[0], _ => models[^1] + " 외" };
     }
 
-    /// <summary>Translated chunks as cues; untranslated chunks as English-only fragments marked "번역 중…".</summary>
+    /// <summary>Translated chunks as cues; untranslated chunks as English-only fragments marked "번역 중".</summary>
     void RebuildCues()
     {
         if (_state == null || _frags == null) return;
@@ -1729,11 +1805,11 @@ public partial class MainWindow : Window
         int seq = ++_dictSeq;
         DictSaved.Visibility = Visibility.Collapsed;
         DictBox.Text = word;
-        DictWord.Text = word; DictPhon.Text = ""; BDictAudio.Visibility = Visibility.Collapsed; _dictAudio = null;
+        DictWord.Text = word; DictPhon.Text = ""; DictFreq.Text = ""; BDictAudio.Visibility = Visibility.Collapsed; _dictAudio = null;
         DictBody.Inlines.Clear();
         DictPanel.Visibility = Visibility.Visible;
         DictEntry? e;
-        try { e = await NaverDict.LookUpAsync(word); }
+        try { e = await NaverDict.LookUpBestAsync(word); }
         catch (Exception ex)
         {
             if (seq != _dictSeq) return;
@@ -1745,10 +1821,10 @@ public partial class MainWindow : Window
         DictBody.Inlines.Clear();
         if (e == null)
         {
-            DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush });
+            await ExplainInPanel(word, ctx, seq);   // a phrase or sentence the dictionary doesn't have
             return;
         }
-        DictWord.Text = e.Word; DictPhon.Text = e.Phonetic ?? "";
+        DictWord.Text = e.Word; DictPhon.Text = e.Phonetic ?? ""; DictFreq.Text = "   " + WordFreq.Label(e.Word);
         try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
         _dictAudio = e.Audio; BDictAudio.Visibility = e.Audio != null ? Visibility.Visible : Visibility.Collapsed;
         int k = 0;
@@ -1775,6 +1851,58 @@ public partial class MainWindow : Window
     }
 
     void DictSearch_Click(object s, RoutedEventArgs e) => LookUp(DictBox.Text);
+
+    // ---------- AI 풀이 ----------
+    /// <summary>A fast model of an engine that is installed and signed in: Claude Code Haiku, else Antigravity's light model, else the chosen engine's first model.</summary>
+    ILlmBackend? ExplainBackend()
+    {
+        string? p;
+        if (Engines.Usable("cli")) return MakeBackend("cli", AppSettings.Models[0], out p);
+        if (Engines.Usable("agy")) return MakeBackend("agy", AppSettings.AgyModels.FirstOrDefault(m => m.Key.EndsWith("-low")) ?? AppSettings.AgyModels[0], out p);
+        var be = _settings.Backend;
+        if (!Engines.Usable(be)) return null;
+        return MakeBackend(be, be == "api" ? AppSettings.Models[0] : AppSettings.ModelsFor(be)[0], out p);
+    }
+
+    async Task ExplainInPanel(string phrase, VocabCtx? ctx, int seq)
+    {
+        var label = new System.Windows.Documents.Run("AI 풀이") { Foreground = OnBg, FontSize = 12 };
+        DictBody.Inlines.Clear();
+        DictBody.Inlines.Add(label); DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+        DictBody.Inlines.Add(new System.Windows.Documents.Run("풀이 중") { Foreground = DimBrush });
+        Explanation? x = null;
+        try
+        {
+            // a single "word" that isn't English (typo, name) is not worth a call
+            bool worth = phrase.Trim().Contains(' ') || WordFreq.Rank(phrase) != int.MaxValue;
+            var be = worth && Explainer.Override == null && Explainer.Cached(phrase, ctx?.En) == null ? ExplainBackend() : null;
+            if (!worth || be == null && Explainer.Override == null && Explainer.Cached(phrase, ctx?.En) == null)
+            {
+                if (seq != _dictSeq) return;
+                DictBody.Inlines.Clear(); DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush });
+                return;
+            }
+            var sw = Stopwatch.StartNew();
+            x = await Explainer.ExplainAsync(be, phrase, ctx?.En, CancellationToken.None);
+            Log($"AI 풀이 \"{phrase}\" in {sw.Elapsed.TotalSeconds:F1}s{(be != null ? " (" + be.Name + ")" : "")}");
+        }
+        catch (Exception ex) { Log("AI 풀이: " + ex.Message); }
+        if (seq != _dictSeq) return;
+        DictBody.Inlines.Clear();
+        if (x == null) { DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush }); return; }
+        DictBody.Inlines.Add(label); DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+        DictBody.Inlines.Add(new System.Windows.Documents.Run(x.Meaning));
+        if (x.Nuance.Length > 0) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run(x.Nuance) { Foreground = DimBrush }); }
+        if (x.Literal.Length > 0) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run("직역: " + x.Literal) { Foreground = DimBrush }); }
+        if (ctx is { En.Length: > 0 })
+        {
+            DictBody.Inlines.Add(new System.Windows.Documents.LineBreak());
+            DictBody.Inlines.Add(new System.Windows.Documents.Run(ctx.En) { FontFamily = new FontFamily("Arial"), FontStyle = FontStyles.Italic, Foreground = DimBrush });
+        }
+        if (x.Ko.Length > 0) { DictBody.Inlines.Add(new System.Windows.Documents.LineBreak()); DictBody.Inlines.Add(new System.Windows.Documents.Run(x.Ko) { Foreground = KoBrush }); }
+        DictFreq.Text = "   " + WordFreq.Label(phrase);
+        try { VocabStore.AddAi(phrase, x, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
+    }
 
     // ---------- 단어장 ----------
     VocabCtx CtxFor(Cue c) => new()
