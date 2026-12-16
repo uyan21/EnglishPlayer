@@ -72,7 +72,7 @@ public partial class SettingsWindow : Window
             var btn = new Button { Content = "로그인", Margin = new Thickness(6, 0, 0, 0), Tag = be };
             btn.Click += Login_Click;
             DockPanel.SetDock(btn, Dock.Right);
-            var label = new TextBlock { Text = name, Width = 120, VerticalAlignment = VerticalAlignment.Center };
+            var label = new TextBlock { Text = name, Width = 120, VerticalAlignment = VerticalAlignment.Center, Foreground = (System.Windows.Media.Brush)FindResource("Text") };
             var status = new TextBlock { Text = "—", VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Foreground = (System.Windows.Media.Brush)FindResource("Dim") };
             row.Children.Add(btn); row.Children.Add(label); row.Children.Add(status);
             LoginRows.Children.Add(row);
