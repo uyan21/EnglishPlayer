@@ -19,7 +19,7 @@ public partial class LibraryWindow : Window
     public double LoadMs { get; private set; }
     public double ScanMs { get; private set; }
     static readonly HashSet<string> Open = ["sec:course", "sec:lists", "sec:pl", "sec:ch", "sec:files"];   // expanded rows, kept for the session
-    static readonly HashSet<string> Closed = new();   // groups the user folded that start open (courses, lists)
+    static readonly HashSet<string> Folded = new();   // groups the user folded that start open (courses, lists)
     Dictionary<string, LibVideo> _yt = new();
     List<LibVideo> _files = new();
     List<Playlist> _pls = new();
@@ -166,7 +166,7 @@ public partial class LibraryWindow : Window
     }
 
     static string KeyOf(LibRow r) => r switch { SectionRow s => s.Key, GroupRow g => g.Key, VideoRow v => v.Key, StepRow st => "step:" + st.Title, LinkRow l => "link:" + l.TargetKey, _ => "" };
-    bool IsOpen(string key, bool defaultOpen) => Searching || Open.Contains(key) || defaultOpen && !Closed.Contains(key);
+    bool IsOpen(string key, bool defaultOpen) => Searching || Open.Contains(key) || defaultOpen && !Folded.Contains(key);
 
     void Flatten(HashSet<string>? keep = null)
     {
@@ -199,7 +199,7 @@ public partial class LibraryWindow : Window
         {
             key = g.Key; open = !g.Expanded;
             bool defOpen = g.IsCourse || g.ListId != null;
-            if (open) { Open.Add(key); Closed.Remove(key); } else { Open.Remove(key); if (defOpen) Closed.Add(key); }
+            if (open) { Open.Add(key); Folded.Remove(key); } else { Open.Remove(key); if (defOpen) Folded.Add(key); }
         }
         else return;
         Flatten();
@@ -305,7 +305,7 @@ public partial class LibraryWindow : Window
         foreach (var id in ids) if (!p.Items.Any(x => x.Id == id)) { var v = Video(id); p.Items.Add(new PlItem { Id = id, Title = v.Title, Duration = v.Duration }); added++; }
         PlaylistStore.Update(p);
         _pls = PlaylistStore.Load();
-        Open.Add("sec:lists"); Closed.Remove("list:" + listId);
+        Open.Add("sec:lists"); Folded.Remove("list:" + listId);
         Build();
         CountText.Text = $"'{p.Title}'에 {added}개 추가";
     }
