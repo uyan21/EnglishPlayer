@@ -112,6 +112,16 @@ public sealed class AppSettings
     /// <summary>Player volume 0–100 and mute, applied to every video.</summary>
     public int Volume { get; set; } = 100;
     public bool Muted { get; set; }
+    /// <summary>Player toggles, kept on and off across videos and restarts.</summary>
+    public bool ShowEn { get; set; } = true;
+    public bool ShowKo { get; set; } = true;
+    public bool LoopLine { get; set; }
+    public bool StopEach { get; set; }
+    /// <summary>느리게: index into 1×, 0.75×, 0.5×, 0.25×.</summary>
+    public int RateIdx { get; set; }
+    /// <summary>Dictionary panel left open, with its word (reopened at start without saving to the 단어장).</summary>
+    public bool DictOpen { get; set; }
+    public string DictWord { get; set; } = "";
 
     [JsonIgnore] public ModelOption ModelOption => ModelsFor(Backend).FirstOrDefault(m => m.Key == CurrentModelKey) ?? (Backend is "agy" or "codex" or "grok" ? ModelsFor(Backend)[0] : Models[2]);
     public static string LabelFor(string backend) => backend switch { "api" => "API", "agy" => "Antigravity", "codex" => "Codex", "grok" => "Grok", _ => "Claude Code" };

@@ -71,7 +71,10 @@ public partial class MainWindow : Window
         });
         _yt.OnReady += OnYouTubeReady;
         _timer.Tick += (_, _) => Tick();
-        SetOn(BEn, true); SetOn(BKo, true);
+        _showEn = _settings.ShowEn; _showKo = _settings.ShowKo; _loop = _settings.LoopLine; _stopEach = _settings.StopEach;
+        SetOn(BEn, _showEn); SetOn(BKo, _showKo); SetOn(BLoop, _loop); SetOn(BStop, _stopEach);
+        SetRateIdx(Math.Clamp(_settings.RateIdx, 0, Rates.Length - 1), save: false);
+        if (_settings.DictOpen && _settings.DictWord.Length > 0) Loaded += (_, _) => LookUp(_settings.DictWord, null, restore: true);
         _loadingVol = true; VolSlider.Value = _settings.Volume; _loadingVol = false;
         ShowRepeat();
         ShowMute();
@@ -176,8 +179,7 @@ public partial class MainWindow : Window
     {
         SaveHistory();
         CancelJob();
-        _loop = false; SetOn(BLoop, false);
-        _cur = _target = -1;
+        _cur = _target = -1;   // 한 문장 반복 stays on: it picks up the first line played in the next video
         _resumeAt = -1;
         NoticeBar.Visibility = Visibility.Collapsed;
         BRetry.Visibility = Visibility.Collapsed;
@@ -185,7 +187,6 @@ public partial class MainWindow : Window
         if (TransJobs.Find(_ytId) is { } cur) cur.Attached = false;   // keeps translating in the background
         _ytId = null; _meta = null; _frags = null; _state = null; _firstReported = false;
         UpdateBgCount();
-        if (_rateIdx != 0) SetRateIdx(0);
     }
 
     void UseLocalSurface()
@@ -515,6 +516,7 @@ public partial class MainWindow : Window
         {
             if (_hist != null && _yt.Duration > 0) _hist.Duration = _yt.Duration;
             _yt.SetVolume(_settings.Volume, _settings.Muted);   // each load starts at the player's own volume
+            if (_rateIdx != 0) _yt.SetRate(Rates[_rateIdx]);   // 느리게 stays across videos
             if (_resumeAt >= 0 && _holdPaused) { _holdPaused = false; _autoHold = false; ShowResumeNotice(_resumeAt); _yt.SeekPaused(_resumeAt); }
             else if (_resumeAt >= 0) { _autoHold = false; ShowResumeNotice(_resumeAt); _media?.Seek(_resumeAt); _media?.Play(); }
             else { if (_yt.IsPlaying) _yt.Pause(); StartIfWaiting(); }
@@ -1355,7 +1357,7 @@ public partial class MainWindow : Window
         SubKo.Foreground = pending ? DimBrush : KoBrush;
         SubKo.FontSize = pending ? 18 : 26;
         SetCur(i >= 0 ? i : LastBefore(t));
-        if (_stopEach && _target < 0 && i >= 0 && Playing) _target = i;
+        if ((_stopEach || _loop) && _target < 0 && i >= 0 && Playing) _target = i;
         SkipSilence(t, i);
 
         if (Environment.GetEnvironmentVariable("EP_DEBUG") is { } dbg)
@@ -1461,9 +1463,10 @@ public partial class MainWindow : Window
     void Loop_Click(object s, RoutedEventArgs e)
     {
         _loop = !_loop; SetOn(BLoop, _loop);
+        _settings.LoopLine = _loop; _settings.Save();
         if (_loop && _target < 0 && _cues.Count > 0) _target = Math.Max(0, Ref());
     }
-    void Stop_Click(object s, RoutedEventArgs e) { _stopEach = !_stopEach; SetOn(BStop, _stopEach); }
+    void Stop_Click(object s, RoutedEventArgs e) { _stopEach = !_stopEach; SetOn(BStop, _stopEach); _settings.StopEach = _stopEach; _settings.Save(); }
     // ---------- 대사 없는 부분 건너뛰기 ----------
     int _respectNext = -1;   // the next speech cue after a manual seek into a gap: that gap is left alone
 
@@ -1553,18 +1556,19 @@ public partial class MainWindow : Window
     }
 
     void Slow_Click(object s, RoutedEventArgs e) => SetRateIdx((_rateIdx + 1) % Rates.Length);
-    void SetRateIdx(int i)
+    void SetRateIdx(int i, bool save = true)
     {
         _rateIdx = i;
+        if (save) { _settings.RateIdx = i; _settings.Save(); }
         double r = Rates[i];
         _media?.SetRate(r);
         SlowText.Text = i == 0 ? "느리게" : $"느리게 {r:0.##}×";
         SetOn(BSlow, i != 0);
     }
-    void En_Click(object s, RoutedEventArgs e) { _showEn = !_showEn; SetOn(BEn, _showEn); }
+    void En_Click(object s, RoutedEventArgs e) { _showEn = !_showEn; SetOn(BEn, _showEn); _settings.ShowEn = _showEn; _settings.Save(); }
     void Ko_Click(object s, RoutedEventArgs e)
     {
-        _showKo = !_showKo; SetOn(BKo, _showKo);
+        _showKo = !_showKo; SetOn(BKo, _showKo); _settings.ShowKo = _showKo; _settings.Save();
         foreach (var c in _cues) c.KoVisibility = _showKo ? Visibility.Visible : Visibility.Hidden;
     }
     void Open_Click(object s, RoutedEventArgs e)
@@ -1798,10 +1802,12 @@ public partial class MainWindow : Window
     string? _dictAudio;
     System.Windows.Media.MediaPlayer? _dictPlayer;
 
-    async void LookUp(string word, VocabCtx? ctx = null)
+    /// <summary>restore: reopening the panel at start (not saved to the 단어장, no AI 풀이).</summary>
+    async void LookUp(string word, VocabCtx? ctx = null, bool restore = false)
     {
         word = word.Trim();
         if (word.Length == 0) return;
+        if (!_settings.DictOpen || _settings.DictWord != word) { _settings.DictOpen = true; _settings.DictWord = word; _settings.Save(); }
         int seq = ++_dictSeq;
         DictSaved.Visibility = Visibility.Collapsed;
         DictBox.Text = word;
@@ -1821,11 +1827,12 @@ public partial class MainWindow : Window
         DictBody.Inlines.Clear();
         if (e == null)
         {
+            if (restore) { DictBody.Inlines.Add(new System.Windows.Documents.Run("검색 결과 없음") { Foreground = DimBrush }); return; }
             await ExplainInPanel(word, ctx, seq);   // a phrase or sentence the dictionary doesn't have
             return;
         }
         DictWord.Text = e.Word; DictPhon.Text = e.Phonetic ?? ""; DictFreq.Text = "   " + WordFreq.Label(e.Word);
-        try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
+        if (!restore) try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
         _dictAudio = e.Audio; BDictAudio.Visibility = e.Audio != null ? Visibility.Visible : Visibility.Collapsed;
         int k = 0;
         foreach (var s in e.Senses)
@@ -1927,7 +1934,7 @@ public partial class MainWindow : Window
         if (_openAt < 0) return;
         _resumeAt = Math.Max(0, _openAt - 0.5); _holdPaused = true; _openAt = -1;
     }
-    void DictClose_Click(object s, RoutedEventArgs e) => DictPanel.Visibility = Visibility.Collapsed;
+    void DictClose_Click(object s, RoutedEventArgs e) { DictPanel.Visibility = Visibility.Collapsed; _settings.DictOpen = false; _settings.Save(); }
     void DictBox_KeyDown(object s, KeyEventArgs e)
     {
         if (e.Key == Key.Enter) { LookUp(DictBox.Text); e.Handled = true; }
@@ -2128,6 +2135,7 @@ public partial class MainWindow : Window
     void Player_MediaOpened(object s, RoutedEventArgs e)
     {
         _local.SetVolume(_settings.Volume, _settings.Muted);
+        if (_rateIdx != 0) _local.SetRate(Rates[_rateIdx]);
         if (Player.NaturalDuration.HasTimeSpan) _local.Duration = Player.NaturalDuration.TimeSpan.TotalSeconds;
         if (_hist != null && _local.Duration > 0) _hist.Duration = _local.Duration;
         if (_pauseOnOpen)

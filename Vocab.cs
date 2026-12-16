@@ -119,9 +119,23 @@ public static class VocabStore
             }
             Save(list);
         }
+        Added?.Invoke();
     }
+    /// <summary>A word was looked up and saved (an open 단어장 reloads).</summary>
+    public static event Action? Added;
 
-    public static void Remove(string word) { lock (Gate) { var l = Load(); if (l.RemoveAll(x => x.Word == word) > 0) Save(l); } }
+    public static void Remove(string word) => RemoveMany([word]);
+    public static void RemoveMany(IReadOnlyCollection<string> words) { lock (Gate) { var l = Load(); if (l.RemoveAll(x => words.Contains(x.Word)) > 0) Save(l); } }
+    /// <summary>Puts deleted words back as they were (되돌리기); a word saved again meanwhile is kept.</summary>
+    public static void Restore(IEnumerable<VocabEntry> entries)
+    {
+        lock (Gate)
+        {
+            var l = Load();
+            foreach (var v in entries) if (!l.Any(x => string.Equals(x.Word, v.Word, StringComparison.OrdinalIgnoreCase))) l.Add(v);
+            Save(l);
+        }
+    }
     public static void SetLearned(string word, bool on) { lock (Gate) { var l = Load(); if (l.FirstOrDefault(x => x.Word == word) is { } v) { v.Learned = on; Save(l); } } }
 
     /// <summary>CSV for Excel / Anki: UTF-8 with BOM, one row per word with its latest context.</summary>

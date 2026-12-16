@@ -3,6 +3,27 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="단어장" Width="760" Height="580" WindowStartupLocation="CenterOwner"
         Background="{StaticResource Bg}" FontFamily="Malgun Gothic" Icon="app.ico" PreviewKeyDown="Window_PreviewKeyDown">
+  <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="BoolVis"/>
+    <!-- 외움: a small toggle chip (outline off, filled on), not a selection box -->
+    <Style x:Key="Chip" TargetType="ToggleButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="b" BorderBrush="{StaticResource Dim}" BorderThickness="1" CornerRadius="9" Padding="9,1" Background="Transparent">
+              <TextBlock x:Name="t" Text="외움" FontSize="12" Foreground="{StaticResource Dim}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Acc}"/><Setter TargetName="t" Property="Foreground" Value="{StaticResource Text}"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Acc}"/><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Acc}"/><Setter TargetName="t" Property="Foreground" Value="#10141A"/><Setter TargetName="t" Property="FontWeight" Value="SemiBold"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
   <DockPanel Margin="16">
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
       <ComboBox DockPanel.Dock="Right" x:Name="SortBox" Width="130" Margin="8,0,0,0" SelectionChanged="Filter_Changed" VerticalContentAlignment="Center">
@@ -27,25 +48,30 @@
     <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button Content="내보내기" Click="Export_Click" Padding="16,7" Margin="0,0,6,0"/>
-        <Button Content="삭제 (Del)" Click="Delete_Click" Padding="16,7" Margin="0,0,6,0"/>
+        <Button x:Name="BDelete" Content="삭제 (Del)" Click="Delete_Click" IsEnabled="False" Padding="16,7" Margin="0,0,6,0"/>
         <Button Content="닫기" Click="Close_Click" Padding="16,7" Margin="0"/>
       </StackPanel>
-      <TextBlock x:Name="CountText" Foreground="{StaticResource Dim}" FontSize="13" VerticalAlignment="Center"/>
+      <Button DockPanel.Dock="Left" x:Name="BUndo" Content="되돌리기" Click="Undo_Click" Padding="12,5" Margin="0,0,10,0" Visibility="Collapsed" ToolTip="방금 삭제한 단어 되살리기 (Ctrl+Z)"/>
+      <TextBlock x:Name="CountText" Foreground="{StaticResource Dim}" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
     </DockPanel>
     <ListBox x:Name="List" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" HorizontalContentAlignment="Stretch"
-             ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="List_MouseDoubleClick"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="List_MouseDoubleClick" SelectionChanged="List_SelectionChanged" SelectionMode="Extended"
              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True">
       <ListBox.ItemContainerStyle>
         <Style TargetType="ListBoxItem">
+          <EventSetter Event="PreviewMouseLeftButtonDown" Handler="Row_PreviewMouseDown"/>
           <Setter Property="Template">
             <Setter.Value>
               <ControlTemplate TargetType="ListBoxItem">
-                <Border x:Name="bg" Background="Transparent" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="12,9">
-                  <ContentPresenter/>
-                </Border>
+                <Grid>
+                  <Border x:Name="bg" Background="Transparent" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="12,9">
+                    <ContentPresenter/>
+                  </Border>
+                  <Border x:Name="bar" Width="3" HorizontalAlignment="Left" Background="{StaticResource Acc}" Visibility="Collapsed"/>
+                </Grid>
                 <ControlTemplate.Triggers>
                   <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bg" Property="Background" Value="#252931"/></Trigger>
-                  <Trigger Property="IsSelected" Value="True"><Setter TargetName="bg" Property="Background" Value="#22313F"/></Trigger>
+                  <Trigger Property="IsSelected" Value="True"><Setter TargetName="bg" Property="Background" Value="#263B52"/><Setter TargetName="bar" Property="Visibility" Value="Visible"/></Trigger>
                 </ControlTemplate.Triggers>
               </ControlTemplate>
             </Setter.Value>
@@ -55,10 +81,13 @@
       <ListBox.ItemTemplate>
         <DataTemplate>
           <DockPanel>
-            <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Learned, Mode=OneWay}" Click="Learned_Click" ToolTip="외움 (외운 단어는 흐리게)" VerticalAlignment="Top" Margin="0,3,10,0"
-                      Content="외움" Foreground="{StaticResource Dim}" FontSize="12"/>
             <StackPanel Opacity="{Binding RowOpacity}">
               <DockPanel>
+                <Button DockPanel.Dock="Right" Click="RowDelete_Click" Padding="6,1" Margin="10,0,0,0" VerticalAlignment="Top" ToolTip="이 단어 삭제" Focusable="False"
+                        Visibility="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource BoolVis}}">
+                  <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="12" Margin="0,1,5,0" VerticalAlignment="Center"/><TextBlock Text="삭제" FontSize="12"/></StackPanel>
+                </Button>
+                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Chip}" IsChecked="{Binding Learned, Mode=OneWay}" Click="Learned_Click" Margin="10,1,0,0" VerticalAlignment="Top" ToolTip="다 외운 단어 표시 (흐리게 보임)"/>
                 <TextBlock DockPanel.Dock="Right" Text="{Binding Info}" Foreground="{StaticResource Dim}" FontSize="12" Margin="10,2,0,0"/>
                 <TextBlock DockPanel.Dock="Right" Text="{Binding TierText}" Foreground="{StaticResource Acc}" FontSize="12" Margin="10,2,0,0" ToolTip="일상 대화에서 쓰이는 정도 (영화·드라마 자막 등 빈도)"/>
                 <TextBlock TextWrapping="Wrap">
@@ -69,7 +98,7 @@
               <ItemsControl ItemsSource="{Binding CtxRows}" Margin="0,2,0,0">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
-                    <Border Cursor="Hand" MouseLeftButtonUp="Ctx_Click" CornerRadius="4" Padding="9,5" Margin="0,5,0,0" ToolTip="이 장면 열기">
+                    <Border Cursor="Hand" MouseLeftButtonUp="Ctx_Click" CornerRadius="4" Padding="9,5" Margin="0,5,0,0" ToolTip="이 장면 열기" HorizontalAlignment="Left">
                       <Border.Style>
                         <Style TargetType="Border">
                           <Setter Property="Background" Value="#1C2027"/>
