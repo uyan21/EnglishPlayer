@@ -18,7 +18,7 @@
     <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button x:Name="UndoBtn" Content="되돌리기" Click="Undo_Click" Padding="16,7" Margin="0,0,6,0" IsEnabled="False" ToolTip="마지막으로 적음 표시한 단어 되돌리기 (Ctrl+Z)"/>
-        <Button Content="닫기" Click="Close_Click" Padding="16,7"/>
+        <Button Content="닫기" Click="Close_Click" Padding="16,7" Margin="0"/>
       </StackPanel>
       <TextBlock x:Name="CountText" Foreground="{StaticResource Dim}" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
     </DockPanel>
