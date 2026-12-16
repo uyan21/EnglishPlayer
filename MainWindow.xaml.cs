@@ -75,7 +75,8 @@ public partial class MainWindow : Window
         _showEn = _settings.ShowEn; _showKo = _settings.ShowKo; _loop = _settings.LoopLine; _stopEach = _settings.StopEach;
         SetOn(BEn, _showEn); SetOn(BKo, _showKo); SetOn(BLoop, _loop); SetOn(BStop, _stopEach);
         SetRateIdx(Math.Clamp(_settings.RateIdx, 0, Rates.Length - 1), save: false);
-        Loaded += (_, _) => FixNavLayout();
+        Loaded += (_, _) => { MeasureNav(); FitNav(); };
+        NavGrid.SizeChanged += (_, e) => { if (e.WidthChanged) FitNav(); };
         PreviewMouseDown += Window_PreviewMouseDown;
         if (_settings.DictOpen && _settings.DictWord.Length > 0) Loaded += (_, _) => LookUp(_settings.DictWord, null, restore: true);
         _loadingVol = true; VolSlider.Value = _settings.Volume; _loadingVol = false;
@@ -1597,7 +1598,7 @@ public partial class MainWindow : Window
         PlPosText.Text = c != null && i >= 0 ? $"{c.Label} {i + 1}/{c.Items.Count}" : "";
         PlPosText.Visibility = PlPosText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         BPrevVideo.Visibility = BNextVideo.Visibility = PlPosText.Visibility;
-        BPrevVideo.IsEnabled = i > 0 || ListWraps && c!.Items.Count > 1;
+        BPrevVideo.IsEnabled = c != null && i >= 0 && (i > 0 || ListWraps && c.Items.Count > 1);
         BNextVideo.IsEnabled = c != null && i >= 0 && (i < c.Items.Count - 1 || ListWraps && c.Items.Count > 1);
     }
 
@@ -2038,35 +2039,86 @@ public partial class MainWindow : Window
         VideoId = _ytId, Source = _hist?.Source, Title = _hist?.Title ?? "", Kind = _hist?.Kind ?? (_ytId != null ? "youtube" : "local"),
     };
     /// <summary>
-    /// Fixes each bottom-button column to the widest label it can ever show (느리게 0.25×, every repeat label, the badge),
-    /// so changing a state never moves or resizes a button.
+    /// Bottom buttons: a fixed grid that fills the width (left block 3 columns, right block 2). Labels that change
+    /// (느리게 0.75×, the repeat modes, bold when on) never move or resize a button: for each density step the widest
+    /// label every column can show is measured once, and the window width picks the largest step that fits.
     /// </summary>
-    void FixNavLayout()
+    // density steps in order of preference: the shortcut letters go last
+    static readonly (double font, double pad, bool keys)[] NavSteps = [(14, 10, true), (13, 8, true), (12, 6, true), (11.5, 5, true), (11, 4, true), (12, 6, false), (11, 5, false), (10, 4, false)];
+    (double left, double right)[]? _navNeed;
+    int _navStep = -1;
+    List<Button> NavButtons => NavGrid.Children.OfType<Button>().ToList();
+
+    void ApplyNavStep(int k)
     {
-        var buttons = NavGrid.Children.OfType<Button>().ToList();
-        var widest = new double[NavGrid.ColumnDefinitions.Count];
-        foreach (var cd in NavGrid.ColumnDefinitions) cd.Width = GridLength.Auto;
-        var weights = buttons.ToDictionary(b => b, b => b.ReadLocalValue(FontWeightProperty));
-        void Take()
+        var (font, pad, keys) = NavSteps[k];
+        foreach (var b in NavButtons)
         {
-            foreach (var bold in new[] { false, true })   // a toggled-on button is bold, and wider
+            b.FontSize = font; b.Padding = new Thickness(pad, 0, pad, 0);
+            b.Margin = new Thickness(0, 0, Grid.GetColumn(b) + Grid.GetColumnSpan(b) - 1 == NavGrid.ColumnDefinitions.Count - 1 ? 0 : 7, 8);
+            foreach (var t in FindAll<TextBlock>(b))
             {
-                foreach (var b in buttons) b.FontWeight = bold ? FontWeights.Bold : FontWeights.Normal;
-                NavGrid.UpdateLayout();
-                foreach (var b in buttons) { int c = Grid.GetColumn(b); widest[c] = Math.Max(widest[c], b.DesiredSize.Width); }
+                if (t.Style == (Style)FindResource("NavKey")) t.Visibility = keys ? Visibility.Visible : Visibility.Collapsed;
+                else if (t.Style == (Style)FindResource("NavIcon"))
+                {
+                    if (t.Tag is not double baseSize) t.Tag = baseSize = t.FontSize;
+                    t.FontSize = baseSize * font / 14;
+                }
             }
         }
-        string slow = SlowText.Text, rep = RepeatText.Text, badge = BgBadge.Text; var badgeVis = BgBadgeBox.Visibility;
-        BgBadge.Text = "88"; BgBadgeBox.Visibility = Visibility.Visible;
-        for (int i = 0; i < Math.Max(Rates.Length, RepeatLabels.Length); i++)
+        _navStep = k;
+    }
+
+    void MeasureNav()
+    {
+        var buttons = NavButtons;
+        var weights = buttons.ToDictionary(b => b, b => b.ReadLocalValue(FontWeightProperty));
+        string slow = SlowText.Text, rep = RepeatText.Text;
+        _navNeed = new (double, double)[NavSteps.Length];
+        for (int k = 0; k < NavSteps.Length; k++)
         {
-            SlowText.Text = i == 0 || i >= Rates.Length ? "느리게" : $"느리게 {Rates[i]:0.##}×";
-            RepeatText.Text = RepeatLabels[Math.Min(i, RepeatLabels.Length - 1)];
-            Take();
+            ApplyNavStep(k);
+            double left = 0, right = 0;
+            for (int i = 0; i < Math.Max(Rates.Length, RepeatLabels.Length); i++)
+            {
+                SlowText.Text = i == 0 || i >= Rates.Length ? "느리게" : $"느리게 {Rates[i]:0.##}×";
+                RepeatText.Text = RepeatLabels[Math.Min(i, RepeatLabels.Length - 1)];
+                foreach (var bold in new[] { false, true })   // a toggled-on button is bold, and wider
+                    foreach (var b in buttons)
+                    {
+                        b.FontWeight = bold ? FontWeights.Bold : FontWeights.Normal;
+                        foreach (var d in FindAll<FrameworkElement>(b).Prepend(b)) d.InvalidateMeasure();
+                        b.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                        double w = b.DesiredSize.Width / Grid.GetColumnSpan(b);
+                        if (Grid.GetColumn(b) < 3) left = Math.Max(left, w); else right = Math.Max(right, w);
+                    }
+            }
+            _navNeed[k] = (left, right);
         }
-        SlowText.Text = slow; RepeatText.Text = rep; BgBadge.Text = badge; BgBadgeBox.Visibility = badgeVis;
+        SlowText.Text = slow; RepeatText.Text = rep;
         foreach (var (b, w) in weights) if (w == DependencyProperty.UnsetValue) b.ClearValue(FontWeightProperty); else b.FontWeight = (FontWeight)w;
-        for (int c = 0; c < widest.Length; c++) NavGrid.ColumnDefinitions[c].Width = new GridLength(Math.Ceiling(widest[c]));
+    }
+
+    void FitNav()
+    {
+        if (_navNeed == null || NavGrid.ActualWidth <= 0) return;
+        double avail = NavGrid.ActualWidth - NavGrid.ColumnDefinitions[3].Width.Value;
+        int k = 0;
+        while (k < NavSteps.Length - 1 && 3 * _navNeed[k].left + 2 * _navNeed[k].right > avail) k++;
+        if (k != _navStep) ApplyNavStep(k);
+        var (l, r) = _navNeed[k];
+        for (int c = 0; c < 3; c++) NavGrid.ColumnDefinitions[c].Width = new GridLength(l, GridUnitType.Star);
+        for (int c = 4; c < 6; c++) NavGrid.ColumnDefinitions[c].Width = new GridLength(r, GridUnitType.Star);
+    }
+
+    static IEnumerable<T> FindAll<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var c = VisualTreeHelper.GetChild(root, i);
+            if (c is T t) yield return t;
+            foreach (var x in FindAll<T>(c)) yield return x;
+        }
     }
 
     void Library_Click(object s, RoutedEventArgs e) => ShowLibrary();
