@@ -272,7 +272,7 @@ public sealed class ChildJob : IDisposable
                 var bi = new BasicInfo();
                 int parent = NtQueryBasic(ph, 0, ref bi, System.Runtime.InteropServices.Marshal.SizeOf<BasicInfo>(), out _) == 0 ? (int)bi.ParentPid : 0;
                 bool cut; lock (_cut) cut = _cut.Contains(parent);
-                if (!cut && CommandLine(ph) is { } cl) cut = Unwanted.Any(u => System.Text.RegularExpressions.Regex.IsMatch(cl, $@"(^|\s){System.Text.RegularExpressions.Regex.Escape(u)}(\s|=|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+                if (!cut && CommandLine(ph) is { } cl) cut = IsUnwanted(cl);
                 if (cut)
                 {
                     // frozen before it runs a single instruction; ended a moment later, once the CLI's own CreateProcess has
@@ -288,6 +288,9 @@ public sealed class ChildJob : IDisposable
             finally { if (!keep) CloseHandle(ph); }
         }
     }
+
+    /// <summary>A command line of a CLI's own background updater: one of <see cref="Unwanted"/> as a whole argument.</summary>
+    public static bool IsUnwanted(string cl) => Unwanted.Any(u => System.Text.RegularExpressions.Regex.IsMatch(cl, $@"(^|\s){System.Text.RegularExpressions.Regex.Escape(u)}(\s|=|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
 
     static string? CommandLine(IntPtr ph)
     {

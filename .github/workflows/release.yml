@@ -30,6 +30,18 @@ jobs:
         shell: pwsh
         run: ./packaging/build-release.ps1
 
+      # unit tests (EnglishPlayer.Tests): a failure is reported as a warning on the run and does not stop the release
+      - name: Unit tests
+        id: tests
+        continue-on-error: true
+        shell: pwsh
+        run: dotnet test EnglishPlayer.Tests/EnglishPlayer.Tests.csproj -c Release --nologo
+
+      - name: Report failed unit tests
+        if: steps.tests.outcome != 'success'
+        shell: pwsh
+        run: Write-Output "::warning title=Unit tests failed::The release was still built. Open the 'Unit tests' step for details."
+
       - name: Release notes from CHANGELOG
         shell: pwsh
         run: |

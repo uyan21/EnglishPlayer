@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>EnglishPlayer</AssemblyName>
     <RootNamespace>EnglishPlayer</RootNamespace>
-    <Version>1.5.1</Version>
+    <Version>1.5.2</Version>
     <Product>EnglishPlayer</Product>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <StartupObject>EnglishPlayer.Program</StartupObject>
@@ -19,6 +19,15 @@
     <EmbeddedResource Include="assets\freq_en.txt.gz" LogicalName="freq_en.txt.gz" />
     <EmbeddedResource Include="CHANGELOG.md" LogicalName="CHANGELOG.md" />
     <EmbeddedResource Include="assets\courses.json" LogicalName="courses.json" />
+  </ItemGroup>
+
+  <!-- the unit tests are their own project (EnglishPlayer.Tests); keep them out of the app -->
+  <ItemGroup>
+    <Compile Remove="EnglishPlayer.Tests\**" />
+    <None Remove="EnglishPlayer.Tests\**" />
+    <EmbeddedResource Remove="EnglishPlayer.Tests\**" />
+    <Page Remove="EnglishPlayer.Tests\**" />
+    <InternalsVisibleTo Include="EnglishPlayer.Tests" />
   </ItemGroup>
 
   <ItemGroup>
