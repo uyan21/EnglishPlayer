@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     double _lastHistSave;
     double _resumeAt = -1;
     bool _pauseOnOpen;
+    bool _holdPaused;   // reopened at startup: sit at the resume point until the user presses play
     bool _autoHold;   // YouTube: keep paused until the first subtitles exist (cleared when the user presses play)
 
     // youtube translation job
@@ -83,7 +84,10 @@ public partial class MainWindow : Window
             }
             else if (HistoryStore.Load().OrderByDescending(h => h.LastWatched).FirstOrDefault() is { } last
                      && (last.Kind == "youtube" ? last.VideoId != null : File.Exists(last.Source)))
-                OpenHistoryEntry(last);   // reopen the last video where it was left
+            {
+                _holdPaused = true;   // reopen the last video where it was left, paused until play is pressed
+                OpenHistoryEntry(last);
+            }
             _timer.Start();
             foreach (var b in BgStore.Load()) _ = AddBackgroundAsync(b.Id, b.Backend, b.Model);   // unfinished background jobs from last time
             _ = RefreshUsageAsync();
@@ -426,7 +430,8 @@ public partial class MainWindow : Window
         Dispatcher.Invoke(() =>
         {
             if (_hist != null && _yt.Duration > 0) _hist.Duration = _yt.Duration;
-            if (_resumeAt >= 0) { _autoHold = false; ShowResumeNotice(_resumeAt); _media?.Seek(_resumeAt); _media?.Play(); }
+            if (_resumeAt >= 0 && _holdPaused) { _holdPaused = false; _autoHold = false; ShowResumeNotice(_resumeAt); _yt.SeekPaused(_resumeAt); }
+            else if (_resumeAt >= 0) { _autoHold = false; ShowResumeNotice(_resumeAt); _media?.Seek(_resumeAt); _media?.Play(); }
             else { if (_yt.IsPlaying) _yt.Pause(); StartIfWaiting(); }
         });
     }
@@ -915,7 +920,7 @@ public partial class MainWindow : Window
     // =====================================================================
     double Now => _media?.Position ?? 0;
     bool Playing => _media?.IsPlaying ?? false;
-    void Play() { _autoHold = false; _media?.Play(); }
+    void Play() { _autoHold = false; _holdPaused = false; _media?.Play(); }
     void Pause() { _media?.Pause(); SaveHistory(force: true); }
 
     int IdxAt(double t)
@@ -1298,7 +1303,8 @@ public partial class MainWindow : Window
         if (_pauseOnOpen)
         {
             _pauseOnOpen = false;
-            if (_resumeAt >= 0) { ShowResumeNotice(_resumeAt); _local.Seek(_resumeAt); _local.Play(); }
+            if (_resumeAt >= 0 && _holdPaused) { _holdPaused = false; ShowResumeNotice(_resumeAt); Player.Pause(); _local.MarkPaused(); _local.Seek(_resumeAt); }
+            else if (_resumeAt >= 0) { ShowResumeNotice(_resumeAt); _local.Seek(_resumeAt); _local.Play(); }
             else { Player.Pause(); _local.MarkPaused(); _local.Seek(0); }
         }
         if (Environment.GetEnvironmentVariable("EP_AUTOTEST") == "1")

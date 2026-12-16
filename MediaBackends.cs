@@ -151,6 +151,13 @@ public sealed class YouTubeBackend : IMediaBackend
         _t = t; _stamp = Now; _seekTarget = t; _seekUntil = Now + 1.5;
         Js($"ep.seek({t.ToString(System.Globalization.CultureInfo.InvariantCulture)})");
     }
+    /// <summary>Move to t and stay paused (seekTo alone starts a cued video).</summary>
+    public void SeekPaused(double t)
+    {
+        t = Math.Max(0, t);
+        _t = t; _stamp = Now; _seekTarget = t; _seekUntil = Now + 1.5; _state = 2;
+        Js($"ep.seekPaused({t.ToString(System.Globalization.CultureInfo.InvariantCulture)})");
+    }
     public void SetRate(double r) { _t = Position; _stamp = Now; _rate = r; Js($"ep.rate({r.ToString(System.Globalization.CultureInfo.InvariantCulture)})"); }
     public void Stop() { if (_wv.CoreWebView2 != null) _wv.CoreWebView2.Navigate("about:blank"); _state = -1; Ready = false; }
 
@@ -177,7 +184,7 @@ public sealed class YouTubeBackend : IMediaBackend
         }
         function hideCc(){try{player.unloadModule('captions');player.unloadModule('cc')}catch(e){}}
         window.ep={play:()=>player&&player.playVideo(),pause:()=>player&&player.pauseVideo(),
-          seek:t=>player&&player.seekTo(t,true),rate:r=>player&&player.setPlaybackRate(r)};
+          seek:t=>player&&player.seekTo(t,true),seekPaused:t=>{if(player){player.seekTo(t,true);player.pauseVideo()}},rate:r=>player&&player.setPlaybackRate(r)};
         const sh=document.getElementById('shield');
         sh.addEventListener('click',()=>{sh.focus();post({type:'click'})});
         document.addEventListener('keydown',e=>{if(e.ctrlKey||e.altKey||e.metaKey)return;post({type:'key',key:e.key,code:e.code});e.preventDefault();});
