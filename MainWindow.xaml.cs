@@ -100,6 +100,7 @@ public partial class MainWindow : Window
             foreach (var b in BgStore.Load())   // unfinished background jobs from last time (playlist items wait in the queue again)
                 if (b.Batch != null) Enqueue(b.Id, b.Title, b.Backend, b.Model, b.Batch);
                 else _ = AddBackgroundAsync(b.Id, b.Backend, b.Model);
+            RequeueUnverifiedNoCaps();
             Feed();
             _ = RefreshUsageAsync();
             _ = RefreshEnginesAsync(force: true);
@@ -882,6 +883,8 @@ public partial class MainWindow : Window
     int _batches;
     CancellationTokenSource _batchCts = new();
     const int BatchSize = 5, MaxBatches = 3;
+    int _batchLimit = MaxBatches, _batchOk;   // one batch at a time after YouTube pushed back, one more per 5 clean batches
+    readonly Queue<DateTime> _noCapsAt = new();   // confirmed "no captions" lately: many in a row means YouTube is degrading answers
 
     /// <summary>Captions of a playlist item: from disk, or from its batch (started now if it isn't in one yet).</summary>
     async Task<(VideoMeta, List<Fragment>)> BulkCaptionsAsync(string id, CancellationToken ct)
@@ -902,7 +905,7 @@ public partial class MainWindow : Window
     /// (twice the concurrency ahead), up to MaxBatches yt-dlp runs at a time. Videos on screen don't wait for these.</summary>
     void Prefetch()
     {
-        if (TransJobs.Shutdown || DateTime.UtcNow < TransJobs.BulkPauseUntil || _batches >= MaxBatches) return;
+        if (TransJobs.Shutdown || DateTime.UtcNow < TransJobs.BulkPauseUntil || _batches >= _batchLimit) return;
         int ahead = Math.Max(10, TransJobs.MaxRunning * 2);
         // items already waiting first, then the next ones in the queue
         var want = _capAhead.Where(p => !_capRunning.Contains(p.Key) && !p.Value.Task.IsCompleted).Select(p => p.Key).ToList();
@@ -913,7 +916,7 @@ public partial class MainWindow : Window
             if (System.IO.File.Exists(System.IO.Path.Combine(Util.LocalData, "yt", x.Id, "fragments.json"))) continue;
             want.Add(x.Id);
         }
-        while (want.Count > 0 && _batches < MaxBatches)
+        while (want.Count > 0 && _batches < _batchLimit)
         {
             var ids = want.Take(BatchSize).ToList();
             want.RemoveRange(0, ids.Count);
@@ -935,12 +938,18 @@ public partial class MainWindow : Window
         try
         {
             await Task.Yield();
-            await WithCookiesAsync(async c =>
-            {
-                await YouTube.BatchCaptionsAsync(ids, c, (id, r) => tcs[id].TrySetResult(r), ct);
-                return true;
-            }, ct);
-            Log($"captions batch {ids.Count} in {sw.Elapsed.TotalSeconds:F1}s: " + string.Join(" ", ids.Select(id => tcs[id].Task.IsCompletedSuccessfully && tcs[id].Task.Result is not Exception ? "ok" : "x")));
+            // public videos need no sign-in, and the light read is lighter without it; anything that fails here is fetched again in full (with the session)
+            var got = new Dictionary<string, object>();
+            await YouTube.BatchCaptionsAsync(ids, null, (id, r) => { lock (got) got[id] = r; }, ct);
+            static bool NoCaps(object r) => r is YtFetchException { Detail: YouTube.BatchNoCaps };
+            int bad = got.Values.Count(NoCaps);
+            if (bad >= 2)   // several "no captions" in one batch: YouTube is handing out stripped answers, not a real absence
+                foreach (var k in got.Where(p => NoCaps(p.Value)).Select(p => p.Key).ToList()) got[k] = new YtRateLimitException($"batch: {bad}/{ids.Count} came back without caption tracks");
+            foreach (var (id, r) in got) tcs[id].TrySetResult(r);
+            string Mark(string id) => !got.TryGetValue(id, out var r) ? "-" : r is not Exception ? "ok" : NoCaps(r) ? "?" : r is YtRateLimitException ? "429" : "x";
+            Log($"captions batch {ids.Count} in {sw.Elapsed.TotalSeconds:F1}s (lane {_batches}/{_batchLimit}): " + string.Join(" ", ids.Select(Mark)));
+            if (got.Values.Any(r => r is YtRateLimitException)) { _batchLimit = 1; _batchOk = 0; }
+            else if (got.Values.All(r => r is not Exception) && ++_batchOk >= 5 && _batchLimit < MaxBatches) { _batchLimit++; _batchOk = 0; }
         }
         catch (OperationCanceledException) { foreach (var t in tcs.Values) t.TrySetCanceled(); }
         catch (Exception ex) { Log("captions batch failed: " + ex.Message); foreach (var t in tcs.Values) t.TrySetResult(ex); }
@@ -983,7 +992,17 @@ public partial class MainWindow : Window
             await Task.Yield();   // never start inside Feed / the slot pump
             TransJobs.Raise();
             e.Fetch = "자막 받는 중";
-            var (meta, frags) = await BulkCaptionsAsync(id, cts.Token);
+            (VideoMeta, List<Fragment>) got;
+            try { got = await BulkCaptionsAsync(id, cts.Token); }
+            catch (Exception ex) when (ex is not (OperationCanceledException or YtRateLimitException))
+            {
+                // the batch's light read is never the last word: read this video in full (signed in) before giving up on it
+                Log($"[{id}] batch: {ex.Message} ({(ex as YtFetchException)?.Detail ?? ex.GetType().Name}) → full check");
+                e.Fetch = "자막 다시 확인";
+                got = await WithCookiesAsync(c => YouTube.GetCaptionsAsync(id, _ => { }, cts.Token, c, whisper: false, background: true), cts.Token);
+                Log($"[{id}] full check: captions found");
+            }
+            var (meta, frags) = got;
             _bulk429 = 0;
             e.Title = meta.Title;
             if (_ytId == id || TransJobs.Find(id) != null) return;
@@ -1006,18 +1025,60 @@ public partial class MainWindow : Window
             if (DateTime.UtcNow >= TransJobs.BulkPauseUntil)   // one pause per 429, not one per item of the batch
             {
                 int mins = new[] { 2, 5, 10 }[Math.Min(_bulk429++, 2)];
-                Log($"[{id}] playlist captions 429 → queue paused {mins} min: {ex.Detail}");
+                _batchLimit = 1; _batchOk = 0;
+                Log($"[{id}] playlist captions 429 → queue paused {mins} min, then one batch at a time: {ex.Detail}");
                 TransJobs.BulkPauseUntil = DateTime.UtcNow.AddMinutes(mins);
                 _ = Task.Delay(TimeSpan.FromMinutes(mins) + TimeSpan.FromSeconds(1)).ContinueWith(_ => Dispatcher.BeginInvoke(Feed));
             }
         }
         catch (Exception ex) when (ex is NotEnglishException || ex is YtFetchException { Detail: var dt } && (dt.Contains("No native English captions") || dt.Contains("caption track was empty")))
         {
-            Log($"[{id}] playlist item: no English captions ({ex.Message})");
+            if (LooksDegraded(e)) return;   // back in the queue, the queue rests
+            Log($"[{id}] playlist item: no English captions, confirmed by a full read ({ex.Message})");
             e.Final = "자막 없음"; BgStore.Remove(id); PlaylistStore.MarkNoCaps(id);
         }
         catch (Exception ex) { Log($"[{id}] playlist captions error: {ex.Message}"); e.Final = "오류: " + OneLine(ex.Message); BgStore.Remove(id); }
         finally { e.Fetch = ""; e.FetchCts = null; TransJobs.Raise(); }
+    }
+
+    /// <summary>A 4th confirmed "no captions" within 3 minutes: YouTube is more likely stripping answers than all these videos lacking captions.
+    /// The item goes back to the queue head and the queue rests like after a 429.</summary>
+    bool LooksDegraded(BgEntry e)
+    {
+        var now = DateTime.UtcNow;
+        while (_noCapsAt.Count > 0 && now - _noCapsAt.Peek() > TimeSpan.FromMinutes(3)) _noCapsAt.Dequeue();
+        _noCapsAt.Enqueue(now);
+        if (_noCapsAt.Count < 4) return false;
+        _noCapsAt.Clear();
+        TransJobs.Entries.Remove(e);
+        int qi = TransJobs.Entries.FindIndex(x => x.Queued);
+        TransJobs.Entries.Insert(qi >= 0 ? qi : TransJobs.Entries.Count, e);
+        e.Queued = true; _batchLimit = 1; _batchOk = 0;
+        if (DateTime.UtcNow >= TransJobs.BulkPauseUntil)
+        {
+            int mins = new[] { 2, 5, 10 }[Math.Min(_bulk429++, 2)];
+            Log($"[{e.Id}] 4 \"no captions\" in 3 min → treated as throttling, queue paused {mins} min");
+            TransJobs.BulkPauseUntil = DateTime.UtcNow.AddMinutes(mins);
+            _ = Task.Delay(TimeSpan.FromMinutes(mins) + TimeSpan.FromSeconds(1)).ContinueWith(_ => Dispatcher.BeginInvoke(Feed));
+        }
+        return true;
+    }
+
+    /// <summary>Once (v1.2.0): playlist videos that 1.1.15's batch marked "자막 없음" without a full read go back to the queue.</summary>
+    void RequeueUnverifiedNoCaps()
+    {
+        if (_settings.NoCapsRechecked) return;
+        var items = PlaylistStore.ClearNoCaps();
+        int n = 0;
+        foreach (var (pl, it) in items)
+        {
+            if (YouTube.IsTranslated(it.Id) || TransJobs.Entries.Any(x => x.Id == it.Id && x.Active)) continue;
+            Enqueue(it.Id, it.Title, _settings.Backend, _settings.ModelOption.Key, pl);
+            BgStore.AddRange([new(it.Id, _settings.Backend, _settings.ModelOption.Key, pl, it.Title)]);
+            n++;
+        }
+        Log($"re-queued {n} playlist videos marked \"no captions\" before full checks existed");
+        _settings.NoCapsRechecked = true; _settings.Save();
     }
 
     /// <summary>[전부 취소]: everything queued or translating in the background (the video on screen keeps going).</summary>
@@ -1109,8 +1170,12 @@ public partial class MainWindow : Window
     {
         int n = TransJobs.Snapshot().Select(j => j.Id).Concat(TransJobs.Entries.Where(x => x.Queued || x.FetchCts != null).Select(x => x.Id))
             .Where(x => x != _ytId).Distinct().Count();
-        BgText.Text = n > 0 ? $"백그라운드 번역 {n}" : "";
+        int run = TransJobs.Running, max = TransJobs.MaxRunning, cap = TransJobs.ActiveCap();
+        int wait = TransJobs.Entries.Count(x => x.Queued || x.FetchCts != null);
+        BgText.Text = n > 0 ? $"백그라운드 번역 · 번역 중 {run}/{max}" + (cap < max ? $" (제한 {cap})" : "") + (wait > 0 ? $" · 대기 {wait}" : "") : "";
         BgText.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BgBadge.Text = run.ToString();
+        BgBadgeBox.Visibility = n > 0 && run > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     string HeaderModel() => _state == null ? "" : HeaderModel(_state);

@@ -96,6 +96,8 @@ public sealed class AppSettings
     [JsonIgnore] public bool ShowsUsage => Backend is "cli" or "agy" or "codex" or "grok";
     public bool CheckUpdates { get; set; } = true;
     public bool AutoScroll { get; set; } = true;
+    /// <summary>1.1.15's unconfirmed "no captions" marks were re-queued once.</summary>
+    public bool NoCapsRechecked { get; set; }
     /// <summary>How many translation chunks may run at the same time (1–16).</summary>
     public int MaxConcurrent { get; set; } = 3;
     public DateTime LastUpdateCheck { get; set; }
