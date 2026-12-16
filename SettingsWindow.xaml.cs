@@ -189,12 +189,14 @@ public partial class SettingsWindow : Window
             var f = AppSettings.Load(); f.YouTubeSignedIn = on; f.Save();
             YtLoginText.Text = on ? "로그인됨" : "로그인 안 됨";
             BYtLogout.IsEnabled = on;
+            BYtLogin.Visibility = on ? Visibility.Collapsed : Visibility.Visible;   // signed in: the login window would just close again
         }
         catch (Exception ex) { YtLoginText.Text = "확인 실패: " + ex.Message; }
     }
 
     async void YtLogin_Click(object s, RoutedEventArgs e)
     {
+        if (await YouTubeAuth.CheckAsync(this)) { await RefreshYouTube(); return; }   // already signed in
         new YouTubeLoginWindow { Owner = this }.ShowDialog();
         await RefreshYouTube();
     }

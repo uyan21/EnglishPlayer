@@ -111,6 +111,8 @@ public partial class BackgroundWindow : Window
     }
 
     void Add_Click(object s, RoutedEventArgs e) => Add();
+    /// <summary>One line of feedback under the link box (e.g. "재생목록 265개 추가").</summary>
+    public void Note(string text) { NoteText.Text = text; NoteText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible; }
     void Close_Click(object s, RoutedEventArgs e) => Close();
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {

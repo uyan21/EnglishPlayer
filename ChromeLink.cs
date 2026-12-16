@@ -34,10 +34,10 @@ public static class ChromeLink
         const string url = "https://www.youtube.com/";
         try
         {
-            if (FindChrome() is { } chrome) Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false, ArgumentList = { url } });
-            else Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            if (FindChrome() is { } chrome) { Process.Start(new ProcessStartInfo(chrome, url) { UseShellExecute = true }); return; }
         }
-        catch { }
+        catch { }   // fall through to the default browser
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
     }
 
     /// <summary>A YouTube video / shorts / playlist link in the text (first token that is one), normalized to https://.</summary>

@@ -32,7 +32,7 @@ public static class NaverDict
         lock (Cache) if (Cache.TryGetValue(word, out var hit)) return hit;
         var url = "https://en.dict.naver.com/api3/enko/search?query=" + Uri.EscapeDataString(word) + "&m=pc&range=word";
         var json = await Http.GetStringAsync(url, ct);
-        var e = Parse(json);
+        var e = Parse(json, word);
         lock (Cache)
         {
             if (Cache.TryAdd(word, e)) { Order.Enqueue(word); if (Order.Count > 200) Cache.Remove(Order.Dequeue()); }
@@ -40,11 +40,17 @@ public static class NaverDict
         return e;
     }
 
-    static DictEntry? Parse(string json)
+    static DictEntry? Parse(string json, string query)
     {
         var items = JsonNode.Parse(json)?["searchResultMap"]?["searchResultListMap"]?["WORD"]?["items"] as JsonArray;
         if (items == null || items.Count == 0) return null;
-        var it = items.FirstOrDefault(x => x?["matchType"]?.ToString().StartsWith("exact") == true) ?? items[0]!;
+        var exact = items.Where(x => x?["matchType"]?.ToString().StartsWith("exact") == true).ToList();
+        var it = exact.FirstOrDefault(x => string.Equals(Clean(x!["expEntry"]?.ToString()), query, StringComparison.OrdinalIgnoreCase)) ?? exact.FirstOrDefault();
+        if (it == null)
+        {
+            if (query.Contains(' ')) return null;   // a phrase: a loosely related other phrase would mislead
+            it = items[0];
+        }
         var word = Clean(it!["expEntry"]?.ToString());
         if (word.Length == 0) return null;
         string? phon = null, audio = null;

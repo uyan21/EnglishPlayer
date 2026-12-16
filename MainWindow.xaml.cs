@@ -53,6 +53,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        CueList.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(CueList_Scrolled));
+        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock)).AddValueChanged(SubEn, SubEn_TextChanged);
         HookSeekBar();
         _local = new LocalBackend(Player);
         _yt = new YouTubeBackend(Web);
@@ -802,26 +804,36 @@ public partial class MainWindow : Window
         _bgWin.Show();
     }
 
-    /// <summary>Links pasted into the background window: one per line (or space separated); playlist links go to the playlist queue.</summary>
+    /// <summary>Links pasted into the background window: one per line (or space separated). Any link with list=
+    /// (also watch?v=…&amp;list=…) means the whole playlist, queued like [전부 번역]; a plain video link adds that video.</summary>
     public async void AddLinks(string text)
     {
         var ids = new List<string>();
+        var lists = new List<string>();
         foreach (var tok in text.Split(['\r', '\n', ' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries))
         {
-            bool playlistOnly = YouTube.ParseList(tok) != null && YouTube.ParseId(tok) == null;
-            if (playlistOnly)
-            {
-                try { QueuePlaylist(await WithCookiesAsync(c => YouTube.PlaylistAsync(tok, CancellationToken.None, c), CancellationToken.None)); }
-                catch (Exception ex) { Log("playlist: " + ex.Message); }
-            }
+            if (YouTube.ParseList(tok) is { } list) { if (!lists.Contains(list)) lists.Add(list); }
             else if (YouTube.ParseId(tok) is { } id) ids.Add(id);
         }
         foreach (var id in ids.Distinct()) _ = AddBackgroundAsync(id);
+        foreach (var list in lists)
+        {
+            _bgWin?.Note("재생목록 불러오는 중…");
+            try
+            {
+                var url = "https://www.youtube.com/playlist?list=" + list;
+                var pl = await WithCookiesAsync(c => YouTube.PlaylistAsync(url, CancellationToken.None, c), CancellationToken.None);
+                var (queued, skipped) = QueuePlaylist(pl);
+                _bgWin?.Note($"재생목록 {pl.Items.Count}개 추가" + (skipped > 0 ? $" (이미 번역 {skipped}개 건너뜀)" : ""));
+                Log($"background add playlist {list}: {pl.Items.Count} videos, queued {queued}, skipped {skipped}");
+            }
+            catch (Exception ex) { Log("playlist: " + ex.Message); _bgWin?.Note("재생목록을 불러오지 못했어요: " + OneLine(ex.Message)); }
+        }
     }
 
     // ---------- playlist queue: captions are fetched only when an item gets its turn ----------
     /// <summary>[전부 번역]: every video of the playlist, in order, with the engine · model chosen now. Already translated ones are skipped.</summary>
-    public void QueuePlaylist(Playlist pl)
+    public (int queued, int skipped) QueuePlaylist(Playlist pl)
     {
         var be = _settings.Backend; var model = _settings.ModelOption;
         PlaylistStore.Save(pl);
@@ -843,6 +855,7 @@ public partial class MainWindow : Window
         Log($"playlist {pl.Id}: queued {saved.Count}, already translated {skipped}, engine {CurrentEngineText}");
         TransJobs.Raise();
         Feed();
+        return (saved.Count, skipped);
     }
 
     void Enqueue(string id, string? title, string backend, string modelKey, string batch)
@@ -1052,6 +1065,8 @@ public partial class MainWindow : Window
 
     void SetCues(List<Cue> list)
     {
+        if (_dragTb != null && _dragTb != SubEn) CancelWordDrag();
+        else if (_hlTb != null && _hlTb != SubEn) Highlight(null, -1, -1);
         foreach (var c in list) c.KoVisibility = _showKo ? Visibility.Visible : Visibility.Hidden;
         _cues = list;
         _cur = -1;
@@ -1195,7 +1210,7 @@ public partial class MainWindow : Window
         if (i == _cur) return;
         _cur = i;
         CueList.SelectedIndex = i;
-        if (i >= 0 && _settings.AutoScroll) CenterCue(i);
+        if (i >= 0 && _settings.AutoScroll && (_dragTb == null || _dragTb == SubEn)) CenterCue(i);   // not under a phrase being dragged
     }
 
     ScrollViewer? _cueSv;
@@ -1356,26 +1371,20 @@ public partial class MainWindow : Window
         var w = new HistoryWindow { Owner = this };
         if (w.ShowDialog() == true && w.Selected != null) OpenHistoryEntry(w.Selected);
     }
-    void ShowYtLogin(bool on) => BYtLogin.Content = on ? "유튜브 ✓" : "유튜브 로그인";
-
-    async void YtLogin_Click(object s, RoutedEventArgs e)
-    {
-        var w = new YouTubeLoginWindow { Owner = this, BrowserUrl = _ytId != null ? $"https://www.youtube.com/watch?v={_ytId}&t={(int)Now}s" : null };
-        bool ok = w.ShowDialog() == true;
-        bool on = ok || await YouTubeAuth.CheckAsync(this);
-        _settings.YouTubeSignedIn = on; _settings.Save();
-        ShowYtLogin(on);
-        if (ok)
-        {
-            SetStatus("유튜브 로그인됨");
-            if (_media == _yt && _ytId != null) { var at = Now; _autoHold = false; await _yt.LoadAsync(_ytId, at); }   // reload signed in
-        }
-        else if (w.Blocked) SetStatus("구글이 앱 안 로그인을 막았어요");
-    }
+    /// <summary>YouTube sign-in lives in 설정 now; nothing on the main window to update.</summary>
+    void ShowYtLogin(bool on) { }
 
     void Settings_Click(object s, RoutedEventArgs e)    {
+        bool ytBefore = _settings.YouTubeSignedIn;
         var w = new SettingsWindow(_settings) { Owner = this };
-        if (w.ShowDialog() == true)
+        bool saved = w.ShowDialog() == true;
+        if (!ytBefore && AppSettings.Load().YouTubeSignedIn && _media == _yt && _ytId != null)   // signed in from 설정: reload the player signed in
+        {
+            _settings.YouTubeSignedIn = true;
+            SetStatus("유튜브 로그인됨");
+            var at = Now; _autoHold = false; _ = _yt.LoadAsync(_ytId, at);
+        }
+        if (saved)
         {
             _settings = AppSettings.Load();
             FillModelBox();
@@ -1492,13 +1501,7 @@ public partial class MainWindow : Window
 
     void CueList_Click(object s, MouseButtonEventArgs e)
     {
-        // a word of the English line: look it up instead of seeking
-        for (var d = e.OriginalSource as DependencyObject; d != null && d != CueList; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
-            if (d is TextBlock { Tag: "en" } tb)
-            {
-                if (WordAt(tb, e.GetPosition(tb)) is { } w) { LookUp(w); e.Handled = true; return; }
-                break;
-            }
+        if (WordUp(e)) return;   // a word or a dragged phrase of the English line: looked up, no seek
         if (ItemsControl.ContainerFromElement(CueList, (DependencyObject)e.OriginalSource) is ListBoxItem item)
             Go(CueList.ItemContainerGenerator.IndexFromContainer(item));
         e.Handled = true;
@@ -1600,24 +1603,100 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Escape) { Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); e.Handled = true; }
     }
 
-    /// <summary>The word under the mouse in a TextBlock (null over empty space): letters, digits, ' and -; lower-cased except "I".</summary>
-    static string? WordAt(TextBlock tb, Point p)
+    // ---------- words of the English lines: hover highlight, click = word, drag = phrase ----------
+    TextBlock? _hlTb; int _hlA = -1, _hlB = -1;
+    TextBlock? _dragTb; int _dragFrom, _dragTo;
+
+    void Highlight(TextBlock? tb, int a, int b)
     {
-        var pos = tb.GetPositionFromPoint(p, false);
-        if (pos == null) return null;
-        static bool W(char c) => char.IsLetterOrDigit(c) || c is '\'' or '’' or '-';
-        var back = pos.GetTextInRun(System.Windows.Documents.LogicalDirection.Backward); var fwd = pos.GetTextInRun(System.Windows.Documents.LogicalDirection.Forward);
-        int a = back.Length; while (a > 0 && W(back[a - 1])) a--;
-        int b = 0; while (b < fwd.Length && W(fwd[b])) b++;
-        var w = (back[a..] + fwd[..b]).Trim('\'', '’', '-');
-        if (w.EndsWith("'s") || w.EndsWith("’s")) w = w[..^2];
-        if (!w.Any(char.IsLetter)) return null;
-        return w == "I" ? w : w.ToLowerInvariant();
+        if (tb == null || a < 0) { WordPick.Clear(_hlTb); _hlTb = null; _hlA = _hlB = -1; return; }
+        if (tb == _hlTb && a == _hlA && b == _hlB) return;
+        if (_hlTb != tb) WordPick.Clear(_hlTb);
+        _hlTb = tb; _hlA = a; _hlB = b;
+        WordPick.Show(tb, a, b);
     }
 
-    void SubEn_Click(object s, MouseButtonEventArgs e)
+    void CancelWordDrag()
     {
-        if (WordAt(SubEn, e.GetPosition(SubEn)) is { } w) { LookUp(w); e.Handled = true; }
+        var tb = _dragTb; _dragTb = null;
+        tb?.ReleaseMouseCapture();
+        Highlight(null, -1, -1);
+    }
+
+    static TextBlock? EnLineFrom(object src, DependencyObject stop)
+    {
+        for (var d = src as DependencyObject; d != null && d != stop; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            if (d is TextBlock { Tag: "en" } tb) return tb;
+        return null;
+    }
+
+    bool WordDown(TextBlock tb, MouseButtonEventArgs e)
+    {
+        if (!WordDownAt(tb, e.GetPosition(tb))) return false;
+        e.Handled = true;   // no item selection, no list drag-scrolling
+        return true;
+    }
+    bool WordDownAt(TextBlock tb, Point p)
+    {
+        int k = WordPick.IndexAt(tb, p, false);
+        if (k < 0) return false;
+        _dragTb = tb; _dragFrom = _dragTo = k;
+        tb.LostMouseCapture -= WordCaptureLost; tb.LostMouseCapture += WordCaptureLost;
+        tb.CaptureMouse();
+        Highlight(tb, k, k);
+        return true;
+    }
+    void WordCaptureLost(object s, MouseEventArgs e) { if (_dragTb == s) { _dragTb = null; Highlight(null, -1, -1); } }
+
+    void WordMove(TextBlock? over, MouseEventArgs e) => WordMoveAt(over, tb => e.GetPosition(tb));
+    void WordMoveAt(TextBlock? over, Func<TextBlock, Point> pos)
+    {
+        if (_dragTb is { } d)
+        {
+            int k = WordPick.IndexAt(d, pos(d), true);
+            if (k >= 0) { _dragTo = k; Highlight(d, Math.Min(_dragFrom, k), Math.Max(_dragFrom, k)); }
+            return;
+        }
+        int w = over != null ? WordPick.IndexAt(over, pos(over), false) : -1;
+        Highlight(w >= 0 ? over : null, w, w);
+    }
+
+    /// <summary>End of a press that started on a word: look up the word or the dragged phrase (the selection stays lit).</summary>
+    bool WordUp(MouseButtonEventArgs e)
+    {
+        if (!WordUpCore()) return false;
+        e.Handled = true;
+        return true;
+    }
+    bool WordUpCore()
+    {
+        if (_dragTb is not { } tb) return false;
+        _dragTb = null;
+        tb.ReleaseMouseCapture();
+        int a = Math.Min(_dragFrom, _dragTo), b = Math.Max(_dragFrom, _dragTo);
+        if (WordPick.Text(tb, a, b) is { } text) LookUp(text);
+        Highlight(tb, a, b);
+        return true;
+    }
+
+    void CueList_Down(object s, MouseButtonEventArgs e) { if (EnLineFrom(e.OriginalSource, CueList) is { } tb) WordDown(tb, e); }
+    void CueList_Move(object s, MouseEventArgs e) => WordMove(EnLineFrom(e.OriginalSource, CueList), e);
+    void CueList_Leave(object s, MouseEventArgs e) { if (_dragTb == null && _hlTb != SubEn) Highlight(null, -1, -1); }
+    void CueList_Scrolled(object s, ScrollChangedEventArgs e)
+    {
+        if (e.VerticalChange == 0 && e.ExtentHeightChange == 0) return;
+        if (_dragTb != null && _dragTb != SubEn) CancelWordDrag();   // rows get recycled under the mouse
+        else if (_hlTb != null && _hlTb != SubEn) Highlight(null, -1, -1);
+    }
+
+    void SubEn_Down(object s, MouseButtonEventArgs e) => WordDown(SubEn, e);
+    void SubEn_Move(object s, MouseEventArgs e) => WordMove(SubEn, e);
+    void SubEn_Up(object s, MouseButtonEventArgs e) => WordUp(e);
+    void SubEn_Leave(object s, MouseEventArgs e) { if (_dragTb == null && _hlTb == SubEn) Highlight(null, -1, -1); }
+    void SubEn_TextChanged(object? s, EventArgs e)
+    {
+        if (_dragTb == SubEn) CancelWordDrag();
+        else if (_hlTb == SubEn) Highlight(null, -1, -1);
     }
 
     void Window_Drop(object s, DragEventArgs e)

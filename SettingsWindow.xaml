@@ -36,7 +36,7 @@
     <TextBlock Style="{StaticResource Head}" Text="유튜브 로그인"/>
     <DockPanel>
       <Button x:Name="BYtLogout" DockPanel.Dock="Right" Content="로그아웃" Click="YtLogout_Click" Margin="6,0,0,0" IsEnabled="False"/>
-      <Button DockPanel.Dock="Right" Content="유튜브 로그인" Click="YtLogin_Click" Margin="6,0,0,0"/>
+      <Button x:Name="BYtLogin" DockPanel.Dock="Right" Content="유튜브 로그인" Click="YtLogin_Click" Margin="6,0,0,0"/>
       <TextBlock x:Name="YtLoginText" VerticalAlignment="Center" Text="—" TextWrapping="Wrap"/>
     </DockPanel>
 

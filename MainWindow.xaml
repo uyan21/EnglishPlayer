@@ -75,7 +75,6 @@
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Grid>
           <TextBox x:Name="UrlBox" FontSize="14" Padding="8,6,52,6" VerticalContentAlignment="Center"
@@ -105,11 +104,10 @@
           </Button>
         </Grid>
         <Button Grid.Column="1" x:Name="BBrowse" Click="Browse_Click" Content="유튜브" Margin="6,0,0,0" ToolTip="크롬에서 유튜브 열기"/>
-        <ComboBox Grid.Column="2" x:Name="ModelBox" Width="155" Margin="6,0,0,0" Focusable="False"
+        <ComboBox Grid.Column="2" x:Name="ModelBox" Width="190" Margin="6,0,0,0" Focusable="False"
                   VerticalContentAlignment="Center" FontSize="13" SelectionChanged="ModelBox_SelectionChanged"/>
         <Button Grid.Column="3" x:Name="BRetranslate" Click="Retranslate_Click" Content="번역 시작" Margin="6,0,0,0" IsEnabled="False"/>
-        <Button Grid.Column="4" x:Name="BYtLogin" Click="YtLogin_Click" Content="유튜브 로그인" Margin="6,0,0,0"/>
-        <Button Grid.Column="5" x:Name="BSettings" Click="Settings_Click" Content="설정" Margin="6,0,0,0"/>
+        <Button Grid.Column="4" x:Name="BSettings" Click="Settings_Click" Content="설정" Margin="6,0,0,0"/>
       </Grid>
 
       <!-- status + resume notice -->
@@ -216,7 +214,8 @@
               <DropShadowEffect Color="Black" BlurRadius="6" ShadowDepth="0" Opacity="1"/>
             </StackPanel.Effect>
             <TextBlock x:Name="SubEn" Foreground="White" FontFamily="Arial" FontWeight="Bold" FontSize="28"
-                       TextAlignment="Center" TextWrapping="Wrap" HorizontalAlignment="Center" Cursor="Hand" MouseLeftButtonUp="SubEn_Click"/>
+                       TextAlignment="Center" TextWrapping="Wrap" HorizontalAlignment="Center" Cursor="Hand"
+                       MouseLeftButtonDown="SubEn_Down" MouseMove="SubEn_Move" MouseLeftButtonUp="SubEn_Up" MouseLeave="SubEn_Leave"/>
             <TextBlock x:Name="SubKo" Foreground="{StaticResource Ko}" FontWeight="Bold" FontSize="26"
                        TextAlignment="Center" TextWrapping="Wrap" Margin="0,2,0,0" IsHitTestVisible="False"/>
           </StackPanel>
@@ -250,6 +249,7 @@
         <ListBox x:Name="CueList" Background="Transparent" BorderThickness="0" Focusable="False"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
+                 PreviewMouseLeftButtonDown="CueList_Down" PreviewMouseMove="CueList_Move" MouseLeave="CueList_Leave"
                  PreviewMouseLeftButtonUp="CueList_Click">
           <ListBox.ItemContainerStyle>
             <Style TargetType="ListBoxItem">
