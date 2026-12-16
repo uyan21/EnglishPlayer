@@ -21,6 +21,7 @@ public partial class SettingsWindow : Window
         ConcBox.SelectedItem = Math.Clamp(s.MaxConcurrent, 1, 16);
         UpdChk.IsChecked = s.CheckUpdates;
         ScrollChk.IsChecked = s.AutoScroll;
+        SkipChk.IsChecked = s.SkipSilence;
         bool saved = AppSettings.HasSavedKey;
         bool usable = AppSettings.LoadApiKey() != null;
         KeyHint.Text = saved && !usable
@@ -214,6 +215,7 @@ public partial class SettingsWindow : Window
         if (ModelBox.SelectedItem is ModelOption m) fresh.CurrentModelKey = m.Key;
         fresh.CheckUpdates = UpdChk.IsChecked == true;
         fresh.AutoScroll = ScrollChk.IsChecked == true;
+        fresh.SkipSilence = SkipChk.IsChecked == true;
         if (ConcBox.SelectedItem is int n) fresh.MaxConcurrent = n;
         fresh.Save();
         if (ClearKey.IsChecked == true) AppSettings.SaveApiKey(null);

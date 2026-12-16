@@ -61,7 +61,7 @@ public partial class MainWindow : Window
         _yt = new YouTubeBackend(Web);
         _yt.OnClick += () => TogglePlay();
         _yt.OnKey += (key, code) => HandleKey(WebKey(key, code));
-        _yt.OnEnded += () => { SaveHistory(); };
+        _yt.OnEnded += () => { SaveHistory(); Dispatcher.BeginInvoke(VideoEnded); };
         _yt.OnError += code => SetStatus(code switch
         {
             101 or 150 or 152 => "퍼가기가 금지된 영상이라 여기선 재생할 수 없어요",
@@ -73,6 +73,7 @@ public partial class MainWindow : Window
         _timer.Tick += (_, _) => Tick();
         SetOn(BEn, true); SetOn(BKo, true);
         _loadingVol = true; VolSlider.Value = _settings.Volume; _loadingVol = false;
+        ShowRepeat();
         ShowMute();
         _local.SetVolume(_settings.Volume, _settings.Muted);
 
@@ -212,6 +213,7 @@ public partial class MainWindow : Window
     void LoadVideo(string path)
     {
         _plSeq++; PlaylistBar.Visibility = Visibility.Collapsed;
+        _plCtx = null; UpdatePlPos();
         BeginItem();
         UseLocalSurface();
         SubPanel.MinHeight = 0;
@@ -235,6 +237,7 @@ public partial class MainWindow : Window
         _hist = HistoryStore.Find(_histKey) ?? new HistoryEntry { Key = _histKey, Kind = "file", Source = Path.GetFullPath(path) };
         _hist.Title = Path.GetFileNameWithoutExtension(path);
         _resumeAt = ResumePoint(_hist);
+        ApplyOpenAt();
 
         string playPath;
         try { playPath = PlayableCopy(path); }
@@ -274,11 +277,13 @@ public partial class MainWindow : Window
     Playlist? _offer;
 
     /// <summary>Opens a YouTube link. A link with list= also offers to translate the whole playlist (a playlist-only link plays its first video).</summary>
-    async Task OpenYouTubeAsync(string input)
+    /// <summary>plCtx: the playlist this video is played as part of (from 번역 기록 or 연속 재생); a plain link clears it.</summary>
+    async Task OpenYouTubeAsync(string input, string? plCtx = null)
     {
         int seq = ++_plSeq;
         PlaylistBar.Visibility = Visibility.Collapsed;
-        if (YouTube.ParseList(input) == null) { await OpenVideoAsync(input); return; }
+        if (YouTube.ParseList(input) == null) { _plCtx = plCtx; await OpenVideoAsync(input); UpdatePlPos(); return; }
+        _plCtx = null;
         bool hasVideo = YouTube.ParseId(input) != null;
         if (hasVideo) await OpenVideoAsync(input);   // the video on screen first: the listing waits for its captions
         else SetStatus("재생목록 불러오는 중…");
@@ -289,6 +294,8 @@ public partial class MainWindow : Window
         if (seq != _plSeq || pl == null || pl.Items.Count == 0) return;
         Log($"playlist {pl.Id} \"{pl.Title}\" {pl.Items.Count} videos");
         if (!hasVideo) { await OpenVideoAsync(pl.Items[0].Id); if (seq != _plSeq) return; }
+        PlaylistStore.Save(pl);   // its order is what 연속 재생 follows
+        _plCtx = pl.Id; UpdatePlPos();
         _offer = pl;
         PlaylistText.Text = $"재생목록 {pl.Items.Count}개";
         PlaylistBar.Visibility = Visibility.Visible;
@@ -326,6 +333,7 @@ public partial class MainWindow : Window
         var cachedMeta = YouTube.LoadMeta(id);
         if (cachedMeta != null) _hist.Title = cachedMeta.Title;
         _resumeAt = _hist.LastPos >= 5 && (_hist.Duration <= 0 || _hist.LastPos < _hist.Duration - 5) ? Math.Max(0, _hist.LastPos - 1.5) : -1;
+        ApplyOpenAt();
 
         try { await _yt.LoadAsync(id, Math.Max(0, _resumeAt)); }
         catch (Exception ex) { SetStatus("유튜브 플레이어를 열지 못했어요: " + ex.Message); return; }
@@ -368,7 +376,7 @@ public partial class MainWindow : Window
             {
                 // nothing is translated until [번역 시작]: play right away with what is cached
                 SetStatus(NotTranslatedText(st));
-                if (_autoHold && _media == _yt && _yt.Ready) Play(); else _autoHold = false;
+                StartIfWaiting();
             }
             UpdateBgCount();
         }
@@ -541,7 +549,7 @@ public partial class MainWindow : Window
     void StartIfWaiting()
     {
         if (_media != _yt || !_yt.Ready || !_autoHold) return;
-        if (_state != null && _state.Chunks.Count > 0 && (_state.Chunks[0].Cues != null || _state.Chunks[0].Failed == true))
+        if (_state != null && _state.Chunks.Count > 0 && (_state.Chunks[0].Cues != null || _state.Chunks[0].Failed == true || TransJobs.Find(_ytId) == null))   // nothing translating: play what there is
         {
             _autoHold = false;
             if (!_yt.IsPlaying && _yt.Position < 1) _yt.Play();
@@ -1247,6 +1255,7 @@ public partial class MainWindow : Window
         i = Math.Clamp(i, 0, _cues.Count - 1);
         _target = i;
         _media.Seek(Math.Max(0, _cues[i].S - Pre));
+        RespectGapAt(_cues[i].S);
         Play();
     }
 
@@ -1271,6 +1280,7 @@ public partial class MainWindow : Window
         SubKo.FontSize = pending ? 18 : 26;
         SetCur(i >= 0 ? i : LastBefore(t));
         if (_stopEach && _target < 0 && i >= 0 && Playing) _target = i;
+        SkipSilence(t, i);
 
         if (Environment.GetEnvironmentVariable("EP_DEBUG") is { } dbg)
             try { File.AppendAllText(dbg, $"t={t:F2} dur={_media.Duration:F2} playing={Playing} cues={_cues.Count} cur={_cur}\n"); } catch { }
@@ -1328,7 +1338,7 @@ public partial class MainWindow : Window
     }
     void Rep() => Go(Math.Max(0, Ref()));
     void TogglePlay() { if (Playing) Pause(); else Play(); }
-    void FromStart() { NoticeBar.Visibility = Visibility.Collapsed; _resumeAt = -1; _target = -1; _media?.Seek(0); Play(); }
+    void FromStart() { NoticeBar.Visibility = Visibility.Collapsed; _resumeAt = -1; _target = -1; _media?.Seek(0); RespectGapAt(0); Play(); }
 
     // =====================================================================
     //  History
@@ -1354,7 +1364,7 @@ public partial class MainWindow : Window
 
     void OpenHistoryEntry(HistoryEntry e)
     {
-        if (e.Kind == "youtube" && e.VideoId != null) _ = OpenYouTubeAsync(e.VideoId);
+        if (e.Kind == "youtube" && e.VideoId != null) _ = OpenYouTubeAsync(e.VideoId, e.PlaylistId);
         else if (File.Exists(e.Source)) LoadVideo(e.Source);
         else MessageBox.Show(this, "파일을 찾을 수 없어요:\n" + e.Source, "번역 기록", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
@@ -1378,6 +1388,94 @@ public partial class MainWindow : Window
         if (_loop && _target < 0 && _cues.Count > 0) _target = Math.Max(0, Ref());
     }
     void Stop_Click(object s, RoutedEventArgs e) { _stopEach = !_stopEach; SetOn(BStop, _stopEach); }
+    // ---------- 대사 없는 부분 건너뛰기 ----------
+    int _respectNext = -1;   // the next speech cue after a manual seek into a gap: that gap is left alone
+
+    int NextSpeech(double t)
+    {
+        for (int k = 0; k < _cues.Count; k++) if (!_cues[k].Noise && _cues[k].S > t + 0.05) return k;
+        return -1;
+    }
+    void RespectGapAt(double t) => _respectNext = IdxAt(t) is int i && i >= 0 && !_cues[i].Noise ? -1 : NextSpeech(t);
+
+    /// <summary>While playing: from a ≥ 3 s stretch without dialogue, or a music / sound-tag row, to 0.3 s before the next line.</summary>
+    void SkipSilence(double t, int i)
+    {
+        if (!_settings.SkipSilence || _media == null || !Playing || _dragging || _autoHold || _loop || _cues.Count == 0) return;
+        if (_stopEach && _target >= 0) return;   // waiting at the end of a line
+        if (i >= 0 && !_cues[i].Noise) { _respectNext = -1; return; }   // dialogue
+        int n = NextSpeech(t);
+        if (n < 0 || n == _respectNext) return;   // the end, or a gap the user chose
+        if (i < 0)
+        {
+            if (_cues[n].S - t < 3) return;
+            int p = n - 1; while (p >= 0 && _cues[p].Noise) p--;
+            if (p >= 0 && t - _cues[p].E < 0.5) return;   // let the line finish
+        }
+        double to = Math.Max(0, _cues[n].S - 0.3);
+        if (to <= t + 0.5) return;
+        _media.Seek(to);
+    }
+
+    void ToggleSkipSilence()
+    {
+        _settings.SkipSilence = !_settings.SkipSilence; _settings.Save();
+        SetStatus(_settings.SkipSilence ? "대사 없는 부분 건너뛰기 켬" : "대사 없는 부분 건너뛰기 끔");
+    }
+
+    // ---------- 반복 / 연속 재생 ----------
+    string? _plCtx;   // playlist the video on screen is played from
+    static readonly string[] RepeatLabels = ["반복 끔", "연속 재생", "영상 반복", "목록 반복"];
+    static readonly string[] RepeatIcons = ["\uE8EE", "\uE8E4", "\uE8ED", "\uE8EE"];
+
+    void ShowRepeat()
+    {
+        int m = Math.Clamp(_settings.RepeatMode, 0, 3);
+        RepeatText.Text = RepeatLabels[m]; RepeatIcon.Text = RepeatIcons[m];
+        SetOn(BRepeat, m != 0);
+    }
+    void Repeat_Click(object s, RoutedEventArgs e)
+    {
+        _settings.RepeatMode = (Math.Clamp(_settings.RepeatMode, 0, 3) + 1) % 4; _settings.Save();
+        ShowRepeat();
+        SetStatus(RepeatLabels[_settings.RepeatMode] + (_settings.RepeatMode is 1 or 3 && _plCtx == null ? " (재생목록 영상에서)" : ""));
+    }
+
+    Playlist? CurrentPlaylist() => _plCtx == null ? null : PlaylistStore.Load().FirstOrDefault(p => p.Id == _plCtx);
+
+    void UpdatePlPos()
+    {
+        var pl = CurrentPlaylist();
+        int i = pl?.Items.FindIndex(x => x.Id == _ytId) ?? -1;
+        PlPosText.Text = pl != null && i >= 0 ? $"재생목록 {i + 1}/{pl.Items.Count}" : "";
+        PlPosText.Visibility = PlPosText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The next (dir 1) or previous (-1) video of the playlist on screen; false when there is none.</summary>
+    bool NextVideo(int dir, bool wrap)
+    {
+        if (CurrentPlaylist() is not { } pl || _ytId == null) return false;
+        int i = pl.Items.FindIndex(x => x.Id == _ytId);
+        if (i < 0) return false;
+        int n = i + dir;
+        if (n < 0 || n >= pl.Items.Count) { if (!wrap) return false; n = (n + pl.Items.Count) % pl.Items.Count; }
+        Log($"playlist {(dir > 0 ? "next" : "previous")}: {n + 1}/{pl.Items.Count}");
+        _ = OpenYouTubeAsync(pl.Items[n].Id, pl.Id);
+        return true;
+    }
+
+    /// <summary>The video reached its end (YouTube state 0 / MediaEnded).</summary>
+    void VideoEnded()
+    {
+        if (_media == null) return;
+        if (_loop && _target >= 0 && _target < _cues.Count) { Go(_target); return; }   // 한 문장 반복 on the last line
+        switch (_settings.RepeatMode)
+        {
+            case 2: _target = -1; _media.Seek(0); RespectGapAt(0); Play(); return;
+            case 1 or 3 when _media == _yt: NextVideo(1, wrap: _settings.RepeatMode == 3); return;
+        }
+    }
+
     void Slow_Click(object s, RoutedEventArgs e) => SetRateIdx((_rateIdx + 1) % Rates.Length);
     void SetRateIdx(int i)
     {
@@ -1624,11 +1722,12 @@ public partial class MainWindow : Window
     string? _dictAudio;
     System.Windows.Media.MediaPlayer? _dictPlayer;
 
-    async void LookUp(string word)
+    async void LookUp(string word, VocabCtx? ctx = null)
     {
         word = word.Trim();
         if (word.Length == 0) return;
         int seq = ++_dictSeq;
+        DictSaved.Visibility = Visibility.Collapsed;
         DictBox.Text = word;
         DictWord.Text = word; DictPhon.Text = ""; BDictAudio.Visibility = Visibility.Collapsed; _dictAudio = null;
         DictBody.Inlines.Clear();
@@ -1650,6 +1749,7 @@ public partial class MainWindow : Window
             return;
         }
         DictWord.Text = e.Word; DictPhon.Text = e.Phonetic ?? "";
+        try { VocabStore.Add(e, ctx); DictSaved.Visibility = Visibility.Visible; } catch (Exception ex) { Log("vocab: " + ex.Message); }
         _dictAudio = e.Audio; BDictAudio.Visibility = e.Audio != null ? Visibility.Visible : Visibility.Collapsed;
         int k = 0;
         foreach (var s in e.Senses)
@@ -1675,6 +1775,30 @@ public partial class MainWindow : Window
     }
 
     void DictSearch_Click(object s, RoutedEventArgs e) => LookUp(DictBox.Text);
+
+    // ---------- 단어장 ----------
+    VocabCtx CtxFor(Cue c) => new()
+    {
+        En = c.En, Ko = c.Pending ? "" : c.Ko, T = c.S,
+        VideoId = _ytId, Source = _hist?.Source, Title = _hist?.Title ?? "", Kind = _hist?.Kind ?? (_ytId != null ? "youtube" : "local"),
+    };
+    void Vocab_Click(object s, RoutedEventArgs e) => ShowVocab();
+    public VocabWindow ShowVocab() { var w = new VocabWindow(this) { Owner = this }; w.Show(); return w; }
+
+    double _openAt = -1;   // next open: start paused here (a 단어장 line)
+    /// <summary>Open the video a 단어장 line came from, paused at that line. False when the file is gone.</summary>
+    public bool OpenContext(VocabCtx c)
+    {
+        if (c.VideoId != null) { _openAt = c.T; _ = OpenYouTubeAsync(c.VideoId); return true; }
+        if (c.Source != null && File.Exists(c.Source)) { _openAt = c.T; LoadVideo(c.Source); return true; }
+        MessageBox.Show(this, "영상을 찾을 수 없어요", "단어장", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return false;
+    }
+    void ApplyOpenAt()
+    {
+        if (_openAt < 0) return;
+        _resumeAt = Math.Max(0, _openAt - 0.5); _holdPaused = true; _openAt = -1;
+    }
     void DictClose_Click(object s, RoutedEventArgs e) => DictPanel.Visibility = Visibility.Collapsed;
     void DictBox_KeyDown(object s, KeyEventArgs e)
     {
@@ -1753,7 +1877,8 @@ public partial class MainWindow : Window
         _dragTb = null;
         tb.ReleaseMouseCapture();
         int a = Math.Min(_dragFrom, _dragTo), b = Math.Max(_dragFrom, _dragTo);
-        if (WordPick.Text(tb, a, b) is { } text) LookUp(text);
+        var cue = tb == SubEn ? (IdxAt(Now) is int ci && ci >= 0 ? _cues[ci] : null) : tb.DataContext as Cue;
+        if (WordPick.Text(tb, a, b) is { } text) LookUp(text, cue != null ? CtxFor(cue) : null);
         Highlight(tb, a, b);
         return true;
     }
@@ -1801,6 +1926,7 @@ public partial class MainWindow : Window
             Key.K => () => Ko_Click(this, new()), Key.O => () => Open_Click(this, new()),
             Key.H => () => History_Click(this, new()), Key.B => ShowBackgroundWindow,
             Key.Up => () => StepVolume(5), Key.Down => () => StepVolume(-5), Key.M => ToggleMute,
+            Key.G => ToggleSkipSilence, Key.A => () => Repeat_Click(this, new()), Key.V => () => ShowVocab(),
             _ => null,
         };
         a?.Invoke();
@@ -1810,8 +1936,9 @@ public partial class MainWindow : Window
     void Window_PreviewKeyDown(object s, KeyEventArgs e)
     {
         if (Keyboard.FocusedElement is TextBox) return;          // typing a URL
-        if (Keyboard.Modifiers != ModifierKeys.None) return;
         var k = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;   // works with the Korean IME on
+        if (Keyboard.Modifiers == ModifierKeys.Shift && k is Key.Left or Key.Right) { NextVideo(k == Key.Right ? 1 : -1, wrap: false); e.Handled = true; return; }
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
         if (HandleKey(k)) e.Handled = true;
     }
 
@@ -1862,6 +1989,7 @@ public partial class MainWindow : Window
         _dragging = false; _target = -1;
         if (Seek.IsMouseCaptured) Seek.ReleaseMouseCapture();
         _media?.Seek(Seek.Value);
+        RespectGapAt(Seek.Value);
     }
     void Seek_ValueChanged(object s, RoutedPropertyChangedEventArgs<double> e)
     {
@@ -1889,7 +2017,12 @@ public partial class MainWindow : Window
                 new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Normal, (t2, _) => { ((DispatcherTimer)t2!).Stop(); Close(); }, Dispatcher).Start();
             }, Dispatcher).Start();
     }
-    void Player_MediaEnded(object s, RoutedEventArgs e) { _local.Pause(); _local.Seek(0); _target = -1; SaveHistory(force: true); }
+    void Player_MediaEnded(object s, RoutedEventArgs e)
+    {
+        SaveHistory(force: true);
+        if (_loop && _target >= 0 || _settings.RepeatMode == 2) { VideoEnded(); return; }
+        _local.Pause(); _local.Seek(0); _target = -1;
+    }
     void Player_MediaFailed(object s, ExceptionRoutedEventArgs e)
     {
         EmptyText.Text = "영상을 열지 못했어요: " + e.ErrorException.Message;

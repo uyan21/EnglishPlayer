@@ -96,6 +96,10 @@ public sealed class AppSettings
     [JsonIgnore] public bool ShowsUsage => Backend is "cli" or "agy" or "codex" or "grok";
     public bool CheckUpdates { get; set; } = true;
     public bool AutoScroll { get; set; } = true;
+    /// <summary>Jump over stretches without dialogue (≥ 3 s gaps, music / sound-tag rows) while playing.</summary>
+    public bool SkipSilence { get; set; }
+    /// <summary>At the end of a video: 0 stop, 1 next in the playlist, 2 this video again, 3 next and wrap around.</summary>
+    public int RepeatMode { get; set; }
     /// <summary>How many translation chunks may run at the same time (1–16).</summary>
     public int MaxConcurrent { get; set; } = 3;
     public DateTime LastUpdateCheck { get; set; }
