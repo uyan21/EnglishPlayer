@@ -112,7 +112,7 @@ public sealed class AppSettings
     /// <summary>Player volume 0–100 and mute, applied to every video.</summary>
     public int Volume { get; set; } = 100;
     public bool Muted { get; set; }
-    /// <summary>소리 키우기 for YouTube videos: 0 = off, 6 or 12 dB (limited so it does not clip).</summary>
+    /// <summary>소리 키우기 for YouTube videos: 0 = off, 6, 12 or 18 dB (limited so it does not clip).</summary>
     public int BoostDb { get; set; }
     /// <summary>Player toggles, kept on and off across videos and restarts.</summary>
     public bool ShowEn { get; set; } = true;

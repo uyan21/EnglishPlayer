@@ -93,10 +93,10 @@ public sealed class YouTubeBackend : IMediaBackend
         fr.NavigationCompleted += (_, _) => { try { _ = fr.ExecuteScriptAsync(BoostCall(_boostDb)); } catch { } };
     }
     static string BoostCall(int db) => $"window.__epBoost&&window.__epBoost.set({db})";
-    /// <summary>0 = off, otherwise dB (6 or 12). Applies live to the playing video and to every later one.</summary>
+    /// <summary>0 = off, otherwise dB (6, 12 or 18). Applies live to the playing video and to every later one.</summary>
     public void SetBoost(int db)
     {
-        _boostDb = Math.Clamp(db, 0, 12);
+        _boostDb = Math.Clamp(db, 0, 18);
         CoreWebView2Frame[] fs; lock (_frames) fs = [.. _frames];
         foreach (var fr in fs) { try { _ = fr.ExecuteScriptAsync(BoostCall(_boostDb)); } catch { } }
     }
@@ -112,7 +112,7 @@ public sealed class YouTubeBackend : IMediaBackend
     const string BoostScript = """
         (()=>{
         if(window===window.top||window.__epBoost||!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname))return;
-        const B=window.__epBoost={db:0,ctx:null,gain:null,comp:null,hooked:new WeakSet(),n:0,err:''};
+        const B=window.__epBoost={db:0,ctx:null,gain:null,comp:null,shp:null,curve:null,hooked:new WeakSet(),n:0,err:''};
         const lin=()=>Math.pow(10,B.db/20);
         function ensure(){
           if(B.ctx)return true;
@@ -120,7 +120,13 @@ public sealed class YouTubeBackend : IMediaBackend
             const C=window.AudioContext||window.webkitAudioContext;B.ctx=new C({latencyHint:'playback'});
             B.gain=B.ctx.createGain();B.comp=B.ctx.createDynamicsCompressor();
             B.comp.attack.value=0.003;B.comp.release.value=0.15;B.comp.knee.value=6;
-            B.gain.connect(B.comp);B.comp.connect(B.ctx.destination);
+            // last stage: soft ceiling (linear up to 0.8, then rounds off below 1.0) so nothing can clip even if the compressor overshoots
+            B.shp=B.ctx.createWaveShaper();B.shp.oversample='4x';
+            const N=2049,c=new Float32Array(N);
+            for(let i=0;i<N;i++){const x=i/(N-1)*2-1,a=Math.abs(x);c[i]=a<=0.8?x:Math.sign(x)*(0.8+0.19*Math.tanh((a-0.8)/0.19))}
+            B.curve=c;
+            B.gain.connect(B.comp);B.comp.connect(B.shp);B.shp.connect(B.ctx.destination);
+            apply();
             return true;
           }catch(e){B.err=String(e);B.ctx=null;return false}
         }
@@ -128,11 +134,17 @@ public sealed class YouTubeBackend : IMediaBackend
           if(!B.ctx)return;
           B.gain.gain.setTargetAtTime(lin(),B.ctx.currentTime,0.03);
           // the limiter only works while boosting; at 0 dB it is a transparent pass-through
-          B.comp.threshold.value=B.db>0?-6:0;B.comp.ratio.value=B.db>0?20:1;
+          // +18 dB asks much more of the limiter: lower threshold, wider knee, slower release (less pumping)
+          const hot=B.db>=18;
+          B.comp.threshold.value=B.db>0?(hot?-10:-6):0;B.comp.ratio.value=B.db>0?20:1;
+          B.comp.knee.value=hot?12:6;B.comp.release.value=hot?0.25:0.15;
+          B.shp.curve=B.db>0?B.curve:null;   // off = fully transparent
         }
         function hook(v){
           if(B.hooked.has(v))return;
           if(!ensure())return;
+          // a media element routed into a suspended context is silent: wait until it runs (the next scan retries)
+          if(B.ctx.state!=='running'){B.ctx.resume().catch(()=>{});return}
           try{const src=B.ctx.createMediaElementSource(v);src.connect(B.gain);B.hooked.add(v);B.n++}catch(e){B.err=String(e)}
         }
         function scan(){
@@ -142,7 +154,7 @@ public sealed class YouTubeBackend : IMediaBackend
         }
         B.set=db=>{B.db=db;scan();apply()};
         B.state=()=>({host:location.host,db:B.db,ctx:B.ctx?B.ctx.state:'none',gain:B.gain?+B.gain.gain.value.toFixed(3):null,
-          ratio:B.comp?B.comp.ratio.value:null,hooked:B.n,videos:document.querySelectorAll('video').length,err:B.err});
+          ratio:B.comp?B.comp.ratio.value:null,thr:B.comp?B.comp.threshold.value:null,shp:B.shp&&B.shp.curve?1:0,hooked:B.n,videos:document.querySelectorAll('video').length,err:B.err});
         setInterval(scan,500);
         document.addEventListener('playing',scan,true);
         })();
