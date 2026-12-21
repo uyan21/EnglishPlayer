@@ -109,59 +109,73 @@ public sealed class YouTubeBackend : IMediaBackend
         return "[" + string.Join(",", outp) + "]";
     }
 
-    const string BoostScript = """
+    // The audio chain, shared by the page script and the offline loudness test (EP_TEST_BOOSTSIM).
+    // video → gain (the dB step) → compressor (limiter) → makeup gain → waveshaper (ceiling, can never exceed 1.0)
+    internal const string BoostCore = """
+        const EP_STEPS={
+          // hot steps (measured offline, speech at -22 dBFS RMS in: +12 → -9.5, +18 → ~-7.5, +24 → ~-5, +30 → ~-2.6 dBFS RMS out):
+          // heavy limiting, then makeup gain brings the squashed signal back up to the ceiling
+          18:{thr:-20,knee:6,att:0.001,rel:0.2,mk:1.85},
+          24:{thr:-14,knee:6,att:0.001,rel:0.2,mk:2.0},
+          30:{thr:-14,knee:6,att:0.001,rel:0.2,mk:4.0}};
+        function epCurve(hard){
+          const N=2049,c=new Float32Array(N),k=hard?0.85:0.8,w=hard?0.10:0.19;
+          for(let i=0;i<N;i++){const x=i/(N-1)*2-1,a=Math.abs(x);c[i]=a<=k?x:Math.sign(x)*(k+w*Math.tanh((a-k)/w))}
+          return c;
+        }
+        const EP_SOFT=epCurve(false),EP_HARD=epCurve(true);
+        function epChain(ctx){
+          const g=ctx.createGain(),c=ctx.createDynamicsCompressor(),m=ctx.createGain(),s=ctx.createWaveShaper();
+          s.oversample='4x';g.connect(c);c.connect(m);m.connect(s);
+          return {gain:g,comp:c,mk:m,shp:s};
+        }
+        function epApply(ch,ctx,db,instant){
+          const t=ctx.currentTime,lin=Math.pow(10,db/20);
+          if(instant)ch.gain.gain.value=lin;else ch.gain.gain.setTargetAtTime(lin,t,0.03);
+          const h=EP_STEPS[db];
+          // 0 dB: the limiter and the ceiling are a transparent pass-through
+          ch.comp.threshold.value=db>0?(h?h.thr:-6):0;ch.comp.ratio.value=db>0?20:1;
+          ch.comp.knee.value=h?h.knee:6;ch.comp.attack.value=h?h.att:0.003;ch.comp.release.value=h?h.rel:0.15;
+          ch.mk.gain.value=h?h.mk:1;
+          ch.shp.curve=db>0?(h?EP_HARD:EP_SOFT):null;
+        }
+        """;
+
+    const string BoostScriptTpl = """
         (()=>{
         if(window===window.top||window.__epBoost||!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname))return;
-        const B=window.__epBoost={db:0,ctx:null,gain:null,comp:null,shp:null,curve:null,hooked:new WeakSet(),n:0,err:''};
-        const lin=()=>Math.pow(10,B.db/20);
+        /*CORE*/
+        const B=window.__epBoost={db:0,ctx:null,ch:null,hooked:new WeakSet(),n:0,err:''};
         function ensure(){
           if(B.ctx)return true;
           try{
             const C=window.AudioContext||window.webkitAudioContext;B.ctx=new C({latencyHint:'playback'});
-            B.gain=B.ctx.createGain();B.comp=B.ctx.createDynamicsCompressor();
-            B.comp.attack.value=0.003;B.comp.release.value=0.15;B.comp.knee.value=6;
-            // last stage: soft ceiling (linear up to 0.8, then rounds off below 1.0) so nothing can clip even if the compressor overshoots
-            B.shp=B.ctx.createWaveShaper();B.shp.oversample='4x';
-            const N=2049,c=new Float32Array(N);
-            for(let i=0;i<N;i++){const x=i/(N-1)*2-1,a=Math.abs(x);c[i]=a<=0.8?x:Math.sign(x)*(0.8+0.19*Math.tanh((a-0.8)/0.19))}
-            B.curve=c;
-            B.gain.connect(B.comp);B.comp.connect(B.shp);B.shp.connect(B.ctx.destination);
-            apply();
+            B.ch=epChain(B.ctx);B.ch.shp.connect(B.ctx.destination);
+            epApply(B.ch,B.ctx,B.db,true);
             return true;
           }catch(e){B.err=String(e);B.ctx=null;return false}
-        }
-        function apply(){
-          if(!B.ctx)return;
-          B.gain.gain.setTargetAtTime(lin(),B.ctx.currentTime,0.03);
-          // the limiter only works while boosting; at 0 dB it is a transparent pass-through
-          // +18 dB asks much more of the limiter: lower threshold, wider knee, slower release (less pumping)
-          const hot=B.db>=18;
-          B.comp.threshold.value=B.db>0?(hot?-10:-6):0;B.comp.ratio.value=B.db>0?20:1;
-          B.comp.knee.value=hot?12:6;B.comp.release.value=hot?0.25:0.15;B.comp.attack.value=0.003;
-          // +24/+30: loudness and clear speech over fidelity — hard, fast limiting; the soft ceiling below still keeps output under 1.0
-          if(B.db>=30){B.comp.threshold.value=-22;B.comp.knee.value=3;B.comp.attack.value=0.001;B.comp.release.value=0.25}
-          else if(B.db>=24){B.comp.threshold.value=-16;B.comp.knee.value=6;B.comp.attack.value=0.001;B.comp.release.value=0.22}
-          B.shp.curve=B.db>0?B.curve:null;   // off = fully transparent
         }
         function hook(v){
           if(B.hooked.has(v))return;
           if(!ensure())return;
           // a media element routed into a suspended context is silent: wait until it runs (the next scan retries)
           if(B.ctx.state!=='running'){B.ctx.resume().catch(()=>{});return}
-          try{const src=B.ctx.createMediaElementSource(v);src.connect(B.gain);B.hooked.add(v);B.n++}catch(e){B.err=String(e)}
+          try{const src=B.ctx.createMediaElementSource(v);src.connect(B.ch.gain);B.hooked.add(v);B.n++}catch(e){B.err=String(e)}
         }
         function scan(){
           if(B.db<=0&&!B.ctx)return;   // never touch the audio path until the boost has been turned on once
           for(const v of document.querySelectorAll('video'))hook(v);
           if(B.ctx&&B.ctx.state!=='running')B.ctx.resume().catch(()=>{});
         }
-        B.set=db=>{B.db=db;scan();apply()};
-        B.state=()=>({host:location.host,db:B.db,ctx:B.ctx?B.ctx.state:'none',gain:B.gain?+B.gain.gain.value.toFixed(3):null,
-          ratio:B.comp?B.comp.ratio.value:null,thr:B.comp?B.comp.threshold.value:null,shp:B.shp&&B.shp.curve?1:0,hooked:B.n,videos:document.querySelectorAll('video').length,err:B.err});
+        B.set=db=>{B.db=db;scan();if(B.ctx)epApply(B.ch,B.ctx,db,false)};
+        B.state=()=>({host:location.host,db:B.db,ctx:B.ctx?B.ctx.state:'none',gain:B.ch?+B.ch.gain.gain.value.toFixed(3):null,
+          ratio:B.ch?B.ch.comp.ratio.value:null,thr:B.ch?B.ch.comp.threshold.value:null,mk:B.ch?B.ch.mk.gain.value:null,shp:B.ch&&B.ch.shp.curve?1:0,
+          hooked:B.n,videos:document.querySelectorAll('video').length,err:B.err});
         setInterval(scan,500);
         document.addEventListener('playing',scan,true);
         })();
         """;
+    static readonly string BoostScript = BoostScriptTpl.Replace("/*CORE*/", BoostCore);
 
     /// <summary>Env-gated check that the youtube.com iframe inside englishplayer.local can see youtube.com cookies
     /// (third-party cookies allowed) — otherwise a YouTube sign-in would not reach the embedded player.</summary>
