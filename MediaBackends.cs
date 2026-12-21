@@ -93,10 +93,10 @@ public sealed class YouTubeBackend : IMediaBackend
         fr.NavigationCompleted += (_, _) => { try { _ = fr.ExecuteScriptAsync(BoostCall(_boostDb)); } catch { } };
     }
     static string BoostCall(int db) => $"window.__epBoost&&window.__epBoost.set({db})";
-    /// <summary>0 = off, otherwise dB (6, 12 or 18). Applies live to the playing video and to every later one.</summary>
+    /// <summary>0 = off, otherwise dB (6, 12, 18, 24 or 30). Applies live to the playing video and to every later one.</summary>
     public void SetBoost(int db)
     {
-        _boostDb = Math.Clamp(db, 0, 18);
+        _boostDb = Math.Clamp(db, 0, 30);
         CoreWebView2Frame[] fs; lock (_frames) fs = [.. _frames];
         foreach (var fr in fs) { try { _ = fr.ExecuteScriptAsync(BoostCall(_boostDb)); } catch { } }
     }
@@ -137,7 +137,10 @@ public sealed class YouTubeBackend : IMediaBackend
           // +18 dB asks much more of the limiter: lower threshold, wider knee, slower release (less pumping)
           const hot=B.db>=18;
           B.comp.threshold.value=B.db>0?(hot?-10:-6):0;B.comp.ratio.value=B.db>0?20:1;
-          B.comp.knee.value=hot?12:6;B.comp.release.value=hot?0.25:0.15;
+          B.comp.knee.value=hot?12:6;B.comp.release.value=hot?0.25:0.15;B.comp.attack.value=0.003;
+          // +24/+30: loudness and clear speech over fidelity — hard, fast limiting; the soft ceiling below still keeps output under 1.0
+          if(B.db>=30){B.comp.threshold.value=-22;B.comp.knee.value=3;B.comp.attack.value=0.001;B.comp.release.value=0.25}
+          else if(B.db>=24){B.comp.threshold.value=-16;B.comp.knee.value=6;B.comp.attack.value=0.001;B.comp.release.value=0.22}
           B.shp.curve=B.db>0?B.curve:null;   // off = fully transparent
         }
         function hook(v){
