@@ -73,10 +73,80 @@ public sealed class YouTubeBackend : IMediaBackend
         wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
         wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
         wv.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = false;
+        // 소리 키우기: runs in every frame of every page, but only does anything inside the youtube.com embed (see BoostScript)
+        await wv.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(BoostScript);
+        wv.CoreWebView2.FrameCreated += (_, fe) => TrackFrame(fe.Frame);
         _envReady = true;
     }
 
     public static Action<string>? DebugLog;
+
+    // ---- 소리 키우기 (audio boost) ----
+    // The player lives in a cross-origin youtube.com iframe, so the page cannot reach its <video>. The init script above runs
+    // inside that frame; we keep the child frames and talk to it with CoreWebView2Frame.ExecuteScriptAsync.
+    static readonly List<CoreWebView2Frame> _frames = [];
+    static int _boostDb;
+    static void TrackFrame(CoreWebView2Frame fr)
+    {
+        lock (_frames) _frames.Add(fr);
+        fr.Destroyed += (_, _) => { lock (_frames) _frames.Remove(fr); };
+        fr.NavigationCompleted += (_, _) => { try { _ = fr.ExecuteScriptAsync(BoostCall(_boostDb)); } catch { } };
+    }
+    static string BoostCall(int db) => $"window.__epBoost&&window.__epBoost.set({db})";
+    /// <summary>0 = off, otherwise dB (6 or 12). Applies live to the playing video and to every later one.</summary>
+    public void SetBoost(int db)
+    {
+        _boostDb = Math.Clamp(db, 0, 12);
+        CoreWebView2Frame[] fs; lock (_frames) fs = [.. _frames];
+        foreach (var fr in fs) { try { _ = fr.ExecuteScriptAsync(BoostCall(_boostDb)); } catch { } }
+    }
+    /// <summary>State of the boost chain in each frame that has one (for the test copy).</summary>
+    public async Task<string> BoostStateAsync()
+    {
+        CoreWebView2Frame[] fs; lock (_frames) fs = [.. _frames];
+        var outp = new List<string>();
+        foreach (var fr in fs) { try { var r = await fr.ExecuteScriptAsync("window.__epBoost?window.__epBoost.state():null"); if (r != "null") outp.Add(r); } catch { } }
+        return "[" + string.Join(",", outp) + "]";
+    }
+
+    const string BoostScript = """
+        (()=>{
+        if(window===window.top||window.__epBoost||!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname))return;
+        const B=window.__epBoost={db:0,ctx:null,gain:null,comp:null,hooked:new WeakSet(),n:0,err:''};
+        const lin=()=>Math.pow(10,B.db/20);
+        function ensure(){
+          if(B.ctx)return true;
+          try{
+            const C=window.AudioContext||window.webkitAudioContext;B.ctx=new C({latencyHint:'playback'});
+            B.gain=B.ctx.createGain();B.comp=B.ctx.createDynamicsCompressor();
+            B.comp.attack.value=0.003;B.comp.release.value=0.15;B.comp.knee.value=6;
+            B.gain.connect(B.comp);B.comp.connect(B.ctx.destination);
+            return true;
+          }catch(e){B.err=String(e);B.ctx=null;return false}
+        }
+        function apply(){
+          if(!B.ctx)return;
+          B.gain.gain.setTargetAtTime(lin(),B.ctx.currentTime,0.03);
+          // the limiter only works while boosting; at 0 dB it is a transparent pass-through
+          B.comp.threshold.value=B.db>0?-6:0;B.comp.ratio.value=B.db>0?20:1;
+        }
+        function hook(v){
+          if(B.hooked.has(v))return;
+          if(!ensure())return;
+          try{const src=B.ctx.createMediaElementSource(v);src.connect(B.gain);B.hooked.add(v);B.n++}catch(e){B.err=String(e)}
+        }
+        function scan(){
+          if(B.db<=0&&!B.ctx)return;   // never touch the audio path until the boost has been turned on once
+          for(const v of document.querySelectorAll('video'))hook(v);
+          if(B.ctx&&B.ctx.state!=='running')B.ctx.resume().catch(()=>{});
+        }
+        B.set=db=>{B.db=db;scan();apply()};
+        B.state=()=>({host:location.host,db:B.db,ctx:B.ctx?B.ctx.state:'none',gain:B.gain?+B.gain.gain.value.toFixed(3):null,
+          ratio:B.comp?B.comp.ratio.value:null,hooked:B.n,videos:document.querySelectorAll('video').length,err:B.err});
+        setInterval(scan,500);
+        document.addEventListener('playing',scan,true);
+        })();
+        """;
 
     /// <summary>Env-gated check that the youtube.com iframe inside englishplayer.local can see youtube.com cookies
     /// (third-party cookies allowed) — otherwise a YouTube sign-in would not reach the embedded player.</summary>

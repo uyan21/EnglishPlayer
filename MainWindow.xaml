@@ -164,6 +164,9 @@
           <Button x:Name="BMute" DockPanel.Dock="Right" Click="Mute_Click" Focusable="False" Padding="6,2" Margin="12,0,4,0" ToolTip="음소거 (M)">
             <TextBlock x:Name="MuteIcon" FontFamily="Segoe MDL2 Assets" FontSize="14" Text="&#xE767;"/>
           </Button>
+          <Button x:Name="BBoost" DockPanel.Dock="Right" Click="Boost_Click" Focusable="False" Padding="8,2" Margin="0,0,4,0"
+                  Content="키우기 끔" FontSize="12"
+                  ToolTip="소리 키우기: 끔 → +6dB → +12dB (유튜브 영상만, 소리가 찢어지지 않게 자동 제한)"/>
           <TextBlock x:Name="TimeText" DockPanel.Dock="Right" Foreground="{StaticResource Dim}"
                      FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" Margin="10,0,0,0" Text="0:00 / 0:00"/>
           <Grid>

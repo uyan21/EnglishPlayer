@@ -269,6 +269,7 @@ public partial class MainWindow
             if (_media != _yt) return;   // a local file is on screen now: a late "ready" of the page before it
             if (_hist != null && _yt.Duration > 0) _hist.Duration = _yt.Duration;
             _yt.SetVolume(_settings.Volume, _settings.Muted);   // each load starts at the player's own volume
+            _yt.SetBoost(_settings.BoostDb);
             if (_rateIdx != 0) _yt.SetRate(Rates[_rateIdx]);   // 느리게 stays across videos
             if (_resumeAt >= 0 && _holdPaused) { _holdPaused = false; _autoHold = false; ShowResumeNotice(_resumeAt); _yt.SeekPaused(_resumeAt); }
             else if (_resumeAt >= 0) { _autoHold = false; ShowResumeNotice(_resumeAt); _media?.Seek(_resumeAt); _media?.Play(); }

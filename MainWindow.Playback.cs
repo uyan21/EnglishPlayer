@@ -339,6 +339,16 @@ public partial class MainWindow
         _volHide.Stop(); _volHide.Tick -= HideVol; _volHide.Tick += HideVol; _volHide.Start();
         if (save) { try { var f = AppSettings.Load(); f.Volume = _settings.Volume; f.Muted = _settings.Muted; f.Save(); } catch { } }
     }
+    static readonly int[] BoostSteps = [0, 6, 12];
+    void ShowBoost() => BBoost.Content = _settings.BoostDb > 0 ? $"키우기 +{_settings.BoostDb}dB" : "키우기 끔";
+    void Boost_Click(object s, RoutedEventArgs e)
+    {
+        var i = Array.IndexOf(BoostSteps, _settings.BoostDb);
+        _settings.BoostDb = BoostSteps[(i + 1) % BoostSteps.Length];
+        ShowBoost();
+        _yt.SetBoost(_settings.BoostDb);
+        try { var f = AppSettings.Load(); f.BoostDb = _settings.BoostDb; f.Save(); } catch { }
+    }
     void HideVol(object? s, EventArgs e) { _volHide.Stop(); VolText.Text = ""; }
     void ShowMute() => MuteIcon.Text = _settings.Muted || _settings.Volume == 0 ? "\uE74F" : "\uE767";
 

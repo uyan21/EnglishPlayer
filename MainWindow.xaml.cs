@@ -81,7 +81,7 @@ public partial class MainWindow : Window
         if (_settings.DictOpen && _settings.DictWord.Length > 0) Loaded += (_, _) => LookUp(_settings.DictWord, null, restore: true);
         _loadingVol = true; VolSlider.Value = _settings.Volume; _loadingVol = false;
         ShowRepeat();
-        ShowMute();
+        ShowMute(); ShowBoost(); _yt.SetBoost(_settings.BoostDb);
         _local.SetVolume(_settings.Volume, _settings.Muted);
 
         FillModelBox();
