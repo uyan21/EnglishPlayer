@@ -18,8 +18,7 @@ public partial class LibraryWindow : Window
     public PlayCtx? SelectedCtx { get; private set; }
     public double LoadMs { get; private set; }
     public double ScanMs { get; private set; }
-    static readonly HashSet<string> Open = ["sec:course", "sec:lists", "sec:pl", "sec:ch", "sec:files"];   // expanded rows, kept for the session
-    static readonly HashSet<string> Folded = new();   // groups the user folded that start open (courses, lists)
+    static readonly HashSet<string> Open = new();   // expanded rows, kept for the session; everything starts folded
     Dictionary<string, LibVideo> _yt = new();
     List<LibVideo> _files = new();
     List<Playlist> _pls = new();
@@ -167,7 +166,7 @@ public partial class LibraryWindow : Window
     }
 
     static string KeyOf(LibRow r) => r switch { SectionRow s => s.Key, GroupRow g => g.Key, VideoRow v => v.Key, StepRow st => "step:" + st.Title, LinkRow l => "link:" + l.TargetKey, _ => "" };
-    bool IsOpen(string key, bool defaultOpen) => Searching || Open.Contains(key) || defaultOpen && !Folded.Contains(key);
+    bool IsOpen(string key) => Searching || Open.Contains(key);
 
     void Flatten(HashSet<string>? keep = null)
     {
@@ -175,7 +174,7 @@ public partial class LibraryWindow : Window
         foreach (var s in _sections)
         {
             if (s.Children.Count == 0 && s.Key != "sec:course") continue;
-            s.Expanded = IsOpen(s.Key, false);
+            s.Expanded = IsOpen(s.Key);
             flat.Add(s);
             if (!s.Expanded) continue;
             foreach (var c in s.Children)
@@ -183,7 +182,7 @@ public partial class LibraryWindow : Window
                 flat.Add(c);
                 if (c is GroupRow g)
                 {
-                    g.Expanded = IsOpen(g.Key, g.IsCourse || g.ListId != null);
+                    g.Expanded = IsOpen(g.Key);
                     if (g.Expanded) flat.AddRange(g.Children);
                 }
             }
@@ -199,8 +198,7 @@ public partial class LibraryWindow : Window
         else if (r is GroupRow g)
         {
             key = g.Key; open = !g.Expanded;
-            bool defOpen = g.IsCourse || g.ListId != null;
-            if (open) { Open.Add(key); Folded.Remove(key); } else { Open.Remove(key); if (defOpen) Folded.Add(key); }
+            if (open) Open.Add(key); else Open.Remove(key);
         }
         else return;
         Flatten();
@@ -268,7 +266,7 @@ public partial class LibraryWindow : Window
         var p = new Playlist { Id = "my:" + Guid.NewGuid().ToString("N")[..10], Kind = "local", Title = name.Trim(), AddedAt = DateTime.UtcNow, Items = items };
         PlaylistStore.Save(p);
         _pls = PlaylistStore.Load();
-        Open.Add("sec:lists");
+        Open.Add("sec:lists"); Open.Add("list:" + p.Id);   // the list just made is shown open
         Build();
         Jump2("list:" + p.Id);
         return p;
@@ -310,7 +308,7 @@ public partial class LibraryWindow : Window
         foreach (var id in ids) if (!p.Items.Any(x => x.Id == id)) { var v = Video(id); p.Items.Add(new PlItem { Id = id, Title = v.Title, Duration = v.Duration }); added++; }
         PlaylistStore.Update(p);
         _pls = PlaylistStore.Load();
-        Open.Add("sec:lists"); Folded.Remove("list:" + listId);
+        Open.Add("sec:lists"); Open.Add("list:" + listId);
         Build();
         CountText.Text = $"'{p.Title}'에 {added}개 추가";
     }
