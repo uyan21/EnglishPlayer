@@ -14,6 +14,29 @@ public class CostTests
         Near(8.00, ApiCost.Of("claude-opus-5-5", 0, 0, 1_000_000, 0, 0).usd);
     }
 
+    [Theory]
+    [InlineData("claude-sonnet-5-6", 2, 2.50, 4, 0.10, 10)]
+    [InlineData("claude-opus-5-6", 4, 5, 8, 0.20, 20)]
+    public void Claude_5_6_prices(string id, double input, double write5m, double write1h, double read, double output)
+    {
+        const long M = 1_000_000;
+        Near(input, ApiCost.Of(id, M, 0, 0, 0, 0).usd);
+        Near(write5m, ApiCost.Of(id, 0, M, 0, 0, 0).usd);
+        Near(write1h, ApiCost.Of(id, 0, 0, M, 0, 0).usd);
+        Near(read, ApiCost.Of(id, 0, 0, 0, M, 0).usd);
+        Near(output, ApiCost.Of(id, 0, 0, 0, 0, M).usd);
+        Assert.False(ApiCost.Of(id, 1, 0, 0, 0, 0).approx);
+    }
+
+    [Fact]
+    public void Saved_model_keys_open_the_current_models_and_every_model_has_a_price()
+    {
+        Assert.Equal("claude-opus-5-6", new AppSettings { Backend = "api", Model = "opus" }.ModelOption.ApiId);
+        Assert.Equal("claude-sonnet-5-6", new AppSettings { Backend = "api", Model = "sonnet" }.ModelOption.ApiId);
+        Assert.Equal(["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2"], AppSettings.Models.Select(m => m.Label));
+        Assert.All(AppSettings.Models, m => { Assert.Equal(m.ApiId, m.CliName); Assert.False(ApiCost.Of(m.ApiId, 1, 0, 0, 0, 0).approx); });
+    }
+
     [Fact]
     public void Haiku_over_100k_prompt_uses_the_long_rate()
     {

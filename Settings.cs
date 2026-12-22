@@ -19,11 +19,12 @@ public sealed record EngineModel(string Backend, ModelOption Model)
 
 public sealed class AppSettings
 {
+    // full ids for the CLI too: its aliases ("opus") move to a newer model with a CLI update, and the label would be wrong
     public static readonly ModelOption[] Models =
     [
-        new("haiku", "haiku", "claude-haiku-5-5", "Haiku 5.5", "Haiku 5.5"),
-        new("sonnet", "sonnet", "claude-sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5"),
-        new("opus", "opus", "claude-opus-5-5", "Opus 5.5", "Opus 5.5"),
+        new("haiku", "claude-haiku-5-5", "claude-haiku-5-5", "Haiku 5.5", "Haiku 5.5"),
+        new("sonnet", "claude-sonnet-5-6", "claude-sonnet-5-6", "Sonnet 5.6", "Sonnet 5.6"),
+        new("opus", "claude-opus-5-6", "claude-opus-5-6", "Opus 5.6", "Opus 5.6"),
         new("fable", "claude-fable-5-2", "claude-fable-5-2", "Fable 5.2", "Fable 5.2"),
     ];
 

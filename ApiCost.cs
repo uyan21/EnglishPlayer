@@ -14,11 +14,13 @@ public static class ApiCost
     /// <summary>US$ per million tokens: input, 5-minute cache write, 1-hour cache write, cache read, output.</summary>
     public sealed record Price(double In, double Write5m, double Write1h, double Read, double Out);
 
-    /// <summary>Checked 2026-12-16 at platform.claude.com/docs/en/about-claude/pricing.</summary>
-    public const string PricesChecked = "2026-12-16";
+    /// <summary>Checked 2026-12-22 at platform.claude.com/docs/en/about-claude/pricing.</summary>
+    public const string PricesChecked = "2026-12-22";
     static readonly Dictionary<string, Price> Prices = new()
     {
         ["claude-haiku-5-5"] = new(0.10, 0.125, 0.20, 0.01, 0.50),
+        ["claude-sonnet-5-6"] = new(2, 2.50, 4, 0.10, 10),
+        ["claude-opus-5-6"] = new(4, 5, 8, 0.20, 20),
         ["claude-sonnet-5-5"] = new(2, 2.50, 4, 0.10, 10),
         ["claude-opus-5-5"] = new(4, 5, 8, 0.20, 20),
         ["claude-fable-5-2"] = new(8, 10, 16, 0.20, 40),
@@ -30,13 +32,13 @@ public static class ApiCost
     /// <summary>Haiku 5.5 on a prompt over 100,000 tokens (all input, cache included).</summary>
     static readonly Price HaikuLong = new(0.50, 0.625, 1, 0.05, 2.50);
 
-    /// <summary>The cost of one response; approx = the model isn't in the table (priced as Sonnet 5.5).</summary>
+    /// <summary>The cost of one response; approx = the model isn't in the table (priced as Sonnet 5.6).</summary>
     public static (double usd, bool approx) Of(string model, long input, long write5m, long write1h, long read, long output)
     {
         var id = model.Trim().ToLowerInvariant();
         var p = Prices.FirstOrDefault(x => id == x.Key || id.StartsWith(x.Key + "-")).Value;   // "claude-haiku-5-5-20261101" too
         bool approx = p == null;
-        p ??= Prices["claude-sonnet-5-5"];
+        p ??= Prices["claude-sonnet-5-6"];
         if (!approx && id.StartsWith("claude-haiku-5-5") && input + write5m + write1h + read > 100_000) p = HaikuLong;
         double usd = (input * p.In + write5m * p.Write5m + write1h * p.Write1h + read * p.Read + output * p.Out) / 1_000_000;
         return (usd, approx);

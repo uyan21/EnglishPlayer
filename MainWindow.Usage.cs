@@ -65,7 +65,7 @@ public partial class MainWindow
     });
 
     bool _fillingModels;
-    /// <summary>All usable engines' models in one list: "Claude · Opus 5.5", "Antigravity · …", "Codex · …" (API only with a key).</summary>
+    /// <summary>All usable engines' models in one list: "Claude · Opus 5.6", "Antigravity · …", "Codex · …" (API only with a key).</summary>
     void FillModelBox()
     {
         _fillingModels = true;

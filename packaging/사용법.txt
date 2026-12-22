@@ -24,7 +24,7 @@
   설치: PowerShell 에서  irm https://claude.ai/install.ps1 | iex
   로그인이 안 되어 있으면 프로그램이 로그인 창을 열어 줘요.
 - 또는 [설정]에서 'Claude API (API 키)' 방식으로 바꿀 수 있어요.
-- 모델은 위쪽 목록에서 고르세요 (기본 Opus 5.5).
+- 모델은 위쪽 목록에서 고르세요 (기본 Opus 5.6).
 
 [폴더 구성]
   EnglishPlayer.exe   프로그램

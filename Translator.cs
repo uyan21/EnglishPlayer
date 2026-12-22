@@ -304,7 +304,6 @@ public sealed class ClaudeApiBackend(ModelOption model, string apiKey, bool stru
         catch (Anthropic.Exceptions.AnthropicBadRequestException ex) { throw new Exception("API 요청 오류(400): " + ex.Message); }
 
         if (msg.StopReason == "refusal") throw new Exception("모델이 이 자막의 번역을 거절했어요.");
-        if (msg.StopReason == "max_tokens") throw new MaxTokensException();
         var text = string.Concat(msg.Content.Select(b => b.Value).OfType<BetaTextBlock>().Select(t => t.Text));
         var u = msg.Usage;
         // what this call cost (counted here: an ordinary key can't read the balance)
@@ -314,6 +313,10 @@ public sealed class ClaudeApiBackend(ModelOption model, string apiKey, bool stru
         var (usd, approx) = ApiCost.Of(used, u.InputTokens, Math.Max(0, wAll - w1h), w1h, rd, u.OutputTokens);
         ApiCost.Add(ApiCost.Fingerprint(apiKey), usd, approx);
         LastCost = usd; Total += usd;
+        // after the count: these replies are billed too
+        if (msg.StopReason == "max_tokens") throw new MaxTokensException();
+        // Claude 5.6: the output never matched the schema and may be cut short → drop it, the translator asks again
+        if (msg.StopReason == "schema_enforcement_failed") throw new Exception("응답이 자막 형식에 맞지 않아요");
         return new LlmReply(text, $"in {u.InputTokens}, out {u.OutputTokens}" + (wAll + rd > 0 ? $", cache w{wAll} r{rd}" : "") +
                                   $", {(approx ? "약 " : "")}${usd:0.0000}{(used != model.ApiId ? " (" + used + ")" : "")}");
     }
